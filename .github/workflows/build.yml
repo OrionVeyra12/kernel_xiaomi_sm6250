@@ -54,13 +54,10 @@ jobs:
             -e KSU \
             -d KPM \
             -d KSU_KPROBES_HOOK \
-            -d LTO_NONE \
-            -e LTO_CLANG \
-            -e THINLTO
+            -d LTO_CLANG \
+            -d THINLTO \
+            -e LTO_NONE
           make O=out ARCH=arm64 olddefconfig
-
-          echo "=== Cek Konfigurasi KSU & ThinLTO ==="
-          grep -E "CONFIG_(KSU|LTO_CLANG|THINLTO)=" out/.config || true
 
           make -j$(nproc --all) O=out \
             ARCH=arm64 \
