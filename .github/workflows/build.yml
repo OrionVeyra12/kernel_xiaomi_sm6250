@@ -1,0 +1,58 @@
+name: Build Kernel SukiSU Nova
+
+on:
+  workflow_dispatch: # Biar bisa dijalankan manual lewat tombol "Run workflow"
+  push:
+    branches:
+      - a
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          depth: 1
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python3 zip
+
+      - name: Download Clang Toolchain
+        run: |
+          mkdir -p clang
+          curl -LSs "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r487747c.tar.gz" -o clang.tar.gz
+          tar -xzf clang.tar.gz -C clang
+
+      - name: Setup SukiSU Nova (No KPM)
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s nongki
+
+      - name: Configure & Build Kernel
+        run: |
+          export PATH="$PWD/clang/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          
+          # Ganti nama defconfig di bawah sesuai isi folder arch/arm64/configs/
+          make O=out ARCH=arm64 vendor/xiaomi/miatoll_defconfig
+          
+          # Pastikan KSU aktif dan KPM mati (polosan)
+          ./scripts/config --file out/.config -e KSU -d KPM -d KSU_KPROBES_HOOK
+          make O=out ARCH=arm64 olddefconfig
+          
+          make -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+
+      - name: Pack AnyKernel3
+        run: |
+          cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
+          cd AnyKernel3
+          zip -r9 ../Kernel-miatoll-SukiSU-Nova.zip * -x .git README.md *placeholder
+
+      - name: Upload Kernel Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kernel-miatoll-SukiSU-Nova
+          path: Kernel-miatoll-SukiSU-Nova.zip
