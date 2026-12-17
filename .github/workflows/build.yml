@@ -1,19 +1,90 @@
-   - name: Pack AnyKernel3
-     run: |
-       if [ -f out/arch/arm64/boot/Image.gz-dtb ]; then
-         cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
-       elif [ -f out/arch/arm64/boot/Image.gz ]; then
-         cp out/arch/arm64/boot/Image.gz AnyKernel3/
-       elif [ -f out/arch/arm64/boot/Image ]; then
-         cp out/arch/arm64/boot/Image AnyKernel3/
-       fi
-       [ -f out/arch/arm64/boot/dtbo.img ] && cp out/arch/arm64/boot/dtbo.img AnyKernel3/
-       [ -f out/arch/arm64/boot/dtb.img ] && cp out/arch/arm64/boot/dtb.img AnyKernel3/
-       cd AnyKernel3
-       zip -r9 ../SukiSU-Nova-miatoll.zip * -x .git README.md *placeholder
+name: Build Kernel SukiSU Nova
 
-   - name: Upload Kernel Zip
-     uses: actions/upload-artifact@v4
-     with:
-       name: SukiSU-Nova-miatoll
-       path: SukiSU-Nova-miatoll.zip
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - a
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install Dependencies & Ubuntu Clang 12
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python3 zip \
+            clang-12 lld-12 llvm-12 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
+            sudo ln -sf /usr/bin/${tool}-12 /usr/local/bin/${tool}
+          done
+
+      - name: Setup SukiSU Nova (No KPM)
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s nongki
+
+      - name: Configure & Build Kernel
+        run: |
+          export ARCH=arm64
+          export SUBARCH=arm64
+
+          if [ -f arch/arm64/configs/vendor/xiaomi/miatoll_defconfig ]; then
+            DEFCONFIG="vendor/xiaomi/miatoll_defconfig"
+          elif [ -f arch/arm64/configs/miatoll_defconfig ]; then
+            DEFCONFIG="miatoll_defconfig"
+          else
+            echo "Defconfig miatoll tidak ditemukan:"
+            find arch/arm64/configs -maxdepth 3 -type f
+            exit 1
+          fi
+
+          make O=out ARCH=arm64 $DEFCONFIG
+          ./scripts/config --file out/.config -e KSU -d KPM -d KSU_KPROBES_HOOK
+          make O=out ARCH=arm64 olddefconfig
+
+          make -j$(nproc --all) O=out \
+            ARCH=arm64 \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            LD=ld.lld \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            STRIP=llvm-strip
+
+      - name: Pack AnyKernel3
+        run: |
+          if [ -f out/arch/arm64/boot/Image.gz-dtb ]; then
+            cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
+          elif [ -f out/arch/arm64/boot/Image.gz ]; then
+            cp out/arch/arm64/boot/Image.gz AnyKernel3/
+          elif [ -f out/arch/arm64/boot/Image ]; then
+            cp out/arch/arm64/boot/Image AnyKernel3/
+          else
+            echo "Error: File kernel Image tidak ditemukan di out/arch/arm64/boot/:"
+            ls -la out/arch/arm64/boot/
+            exit 1
+          fi
+
+          [ -f out/arch/arm64/boot/dtbo.img ] && cp out/arch/arm64/boot/dtbo.img AnyKernel3/
+          [ -f out/arch/arm64/boot/dtb.img ] && cp out/arch/arm64/boot/dtb.img AnyKernel3/
+
+          ZIP_NAME="SukiSU-Nova-miatoll-$(TZ='Asia/Jakarta' date +%d%m%Y).zip"
+          cd AnyKernel3
+          zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
+          cd ..
+          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
+
+      - name: Upload Kernel Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_NAME }}
