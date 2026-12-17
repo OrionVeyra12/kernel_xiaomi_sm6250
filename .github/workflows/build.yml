@@ -34,6 +34,11 @@ jobs:
             sleep 5
           done
 
+      - name: Patch Makefile.build for ThinLTO
+        run: |
+          python3 -c 'p="scripts/Makefile.build"; open(p,"w").writelines([l.split("=",1)[0]+"= $(file >$@.in,$(link_multi_deps)) "+l.split("=",1)[1].strip().replace("$(link_multi_deps)","@$@.in")+"\n" if l.startswith("cmd_link_multi-") and "$(link_multi_deps)" in l else l for l in open(p)])'
+          grep -n "cmd_link_multi-" scripts/Makefile.build
+
       - name: Configure & Build Kernel
         run: |
           export ARCH=arm64
@@ -50,14 +55,40 @@ jobs:
           fi
 
           make O=out ARCH=arm64 $DEFCONFIG
+
           ./scripts/config --file out/.config \
             -e KSU \
             -d KPM \
             -d KSU_KPROBES_HOOK \
-            -d LTO_CLANG \
-            -d THINLTO \
-            -e LTO_NONE
+            -d LTO_NONE \
+            -e LTO_CLANG \
+            -e THINLTO \
+            -e TCP_CONG_ADVANCED \
+            -e TCP_CONG_BBR \
+            -e DEFAULT_BBR \
+            -d DEFAULT_CUBIC \
+            -e NET_SCH_FQ \
+            -e DEFAULT_FQ \
+            --set-str DEFAULT_TCP_CONG "bbr" \
+            -e MQ_IOSCHED_KYBER \
+            -e SCSI_MQ_DEFAULT
+
+          KYBER_DEF=$(grep -rh "config .*DEFAULT.*KYBER" block/Kconfig* 2>/dev/null | awk '{print $2}' | head -n 1)
+          [ -n "$KYBER_DEF" ] && ./scripts/config --file out/.config -e "$KYBER_DEF"
+
+          KCAL_CFG=$(grep -rh "config .*KCAL" drivers/ 2>/dev/null | awk '{print $2}' | head -n 1)
+          [ -n "$KCAL_CFG" ] && ./scripts/config --file out/.config -e "$KCAL_CFG"
+
           make O=out ARCH=arm64 olddefconfig
+
+          if grep -q "^CONFIG_MQ_IOSCHED_KYBER=y" out/.config; then
+            python3 -c 'p="block/elevator.c"; t=open(p).read(); open(p,"w").write(t.replace("\"mq-deadline\"","\"kyber\"",1))'
+          fi
+
+          echo "=== Cek Konfigurasi KSU, ThinLTO, BBR, Kyber & KCAL ==="
+          grep -E "CONFIG_(KSU|LTO_CLANG|THINLTO|TCP_CONG_BBR|DEFAULT_TCP_CONG|MQ_IOSCHED_KYBER|SCSI_MQ_DEFAULT|.*KCAL)=" out/.config || true
+          echo "=== Cek File Driver KCAL di Source ==="
+          find drivers/gpu/drm/msm -iname "*kcal*" 2>/dev/null || true
 
           make -j$(nproc --all) O=out \
             ARCH=arm64 \
