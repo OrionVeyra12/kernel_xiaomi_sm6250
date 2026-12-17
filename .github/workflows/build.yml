@@ -1,7 +1,7 @@
 name: Build Kernel SukiSU Nova
 
 on:
-  workflow_dispatch: # Biar bisa dijalankan manual lewat tombol "Run workflow"
+  workflow_dispatch:
   push:
     branches:
       - a
@@ -13,41 +13,65 @@ jobs:
       - name: Checkout Kernel Source
         uses: actions/checkout@v4
         with:
-          depth: 1
+          fetch-depth: 1
 
-      - name: Install Dependencies
+      - name: Install Dependencies & Ubuntu Clang 12
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python3 zip
-
-      - name: Download Clang Toolchain
-        run: |
-          mkdir -p clang
-          curl -LSs "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r487747c.tar.gz" -o clang.tar.gz
-          tar -xzf clang.tar.gz -C clang
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python3 zip \
+            clang-12 lld-12 llvm-12 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
+            sudo ln -sf /usr/bin/${tool}-12 /usr/local/bin/${tool}
+          done
+          clang --version
 
       - name: Setup SukiSU Nova (No KPM)
         run: |
-          curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s nongki
+          curl -fsSL "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s nongki
 
       - name: Configure & Build Kernel
         run: |
-          export PATH="$PWD/clang/bin:$PATH"
           export ARCH=arm64
           export SUBARCH=arm64
-          
-          # Ganti nama defconfig di bawah sesuai isi folder arch/arm64/configs/
-          make O=out ARCH=arm64 vendor/xiaomi/miatoll_defconfig
-          
-          # Pastikan KSU aktif dan KPM mati (polosan)
+
+          if [ -f arch/arm64/configs/vendor/xiaomi/miatoll_defconfig ]; then
+            DEFCONFIG="vendor/xiaomi/miatoll_defconfig"
+          elif [ -f arch/arm64/configs/miatoll_defconfig ]; then
+            DEFCONFIG="miatoll_defconfig"
+          else
+            echo "Defconfig miatoll tidak ditemukan. Daftar config tersedia:"
+            find arch/arm64/configs -maxdepth 3 -type f
+            exit 1
+          fi
+
+          make O=out ARCH=arm64 $DEFCONFIG
+
+          # Aktifkan KSU, matikan KPM dan Kprobes (non-GKI 4.14)
           ./scripts/config --file out/.config -e KSU -d KPM -d KSU_KPROBES_HOOK
           make O=out ARCH=arm64 olddefconfig
-          
-          make -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+
+          make -j$(nproc --all) O=out \
+            ARCH=arm64 \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            LD=ld.lld \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            STRIP=llvm-strip
 
       - name: Pack AnyKernel3
         run: |
-          cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
+          if [ -f out/arch/arm64/boot/Image.gz-dtb ]; then
+            cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
+          elif [ -f out/arch/arm64/boot/Image.gz ]; then
+            cp out/arch/arm64/boot/Image.gz AnyKernel3/
+          fi
+          [ -f out/arch/arm64/boot/dtbo.img ] && cp out/arch/arm64/boot/dtbo.img AnyKernel3/
+          [ -f out/arch/arm64/boot/dtb.img ] && cp out/arch/arm64/boot/dtb.img AnyKernel3/
           cd AnyKernel3
           zip -r9 ../Kernel-miatoll-SukiSU-Nova.zip * -x .git README.md *placeholder
 
