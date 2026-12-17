@@ -36,7 +36,7 @@ jobs:
 
       - name: Patch Makefile.build for ThinLTO
         run: |
-          python3 -c 'p="scripts/Makefile.build"; open(p,"w").writelines([l.split("=",1)[0]+"= $(file >$@.in,$(link_multi_deps)) "+l.split("=",1)[1].strip().replace("$(link_multi_deps)","@$@.in")+"\n" if l.startswith("cmd_link_multi-") and "$(link_multi_deps)" in l else l for l in open(p)])'
+          python3 -c 'p="scripts/Makefile.build"; s=open(p).readlines(); open(p,"w").writelines([l.replace("$(link_multi_deps)","@$@.in").replace("=","= $(file >$@.in,$(link_multi_deps))",1) if l.startswith("cmd_link_multi-") and "$(link_multi_deps)" in l else l for l in s])'
           grep -n "cmd_link_multi-" scripts/Makefile.build
 
       - name: Configure & Build Kernel
