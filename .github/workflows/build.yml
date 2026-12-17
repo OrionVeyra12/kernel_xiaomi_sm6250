@@ -24,9 +24,15 @@ jobs:
             sudo ln -sf /usr/bin/${tool}-12 /usr/local/bin/${tool}
           done
 
-      - name: Setup SukiSU Nova (No KPM)
+            - name: Setup SukiSU Nova (No KPM)
         run: |
-          curl -fsSL "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s nongki
+          git config --global http.version HTTP/1.1
+          git config --global http.postBuffer 524288000
+          for i in 1 2 3; do
+            rm -rf KernelSU drivers/kernelsu
+            curl -fsSL "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s nongki && break
+            sleep 5
+          done
 
       - name: Configure & Build Kernel
         run: |
