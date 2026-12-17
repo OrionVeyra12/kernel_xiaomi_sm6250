@@ -65,15 +65,25 @@ jobs:
           DIFF=$((BUILD_END - BUILD_START))
           echo "BUILD_DURATION=$((DIFF / 60))m $((DIFF % 60))s" >> $GITHUB_ENV
 
-      - name: Pack AnyKernel3 & Send to Telegram
-        env:
-          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          if [ -z "$TELEGRAM_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
-            echo "Error: TELEGRAM_TOKEN atau TELEGRAM_CHAT_ID belum diisi di GitHub Secrets!"
-            exit 1
-          fi
+         - name: Pack AnyKernel3
+     run: |
+       if [ -f out/arch/arm64/boot/Image.gz-dtb ]; then
+         cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
+       elif [ -f out/arch/arm64/boot/Image.gz ]; then
+         cp out/arch/arm64/boot/Image.gz AnyKernel3/
+       elif [ -f out/arch/arm64/boot/Image ]; then
+         cp out/arch/arm64/boot/Image AnyKernel3/
+       fi
+       [ -f out/arch/arm64/boot/dtbo.img ] && cp out/arch/arm64/boot/dtbo.img AnyKernel3/
+       [ -f out/arch/arm64/boot/dtb.img ] && cp out/arch/arm64/boot/dtb.img AnyKernel3/
+       cd AnyKernel3
+       zip -r9 ../SukiSU-Nova-miatoll.zip * -x .git README.md *placeholder
+
+   - name: Upload Kernel Zip
+     uses: actions/upload-artifact@v4
+     with:
+       name: SukiSU-Nova-miatoll
+       path: SukiSU-Nova-miatoll.zip
 
           IMAGES=""
           if [ -f out/arch/arm64/boot/Image.gz-dtb ]; then
@@ -105,13 +115,4 @@ jobs:
           cd ..
 
           ZIP_SIZE=$(du -h "$ZIP_NAME" | cut -f1)
-          MD5=$(md5sum "$ZIP_NAME" | cut -d' ' -f1)
-
-          CAPTION=$(printf "✅ <b>Kernel Compiled Successfully</b>\n\n🔩 <b>ToolChain:</b> %s\n🧶 <b>Linker:</b> %s\n⏳ <b>Build Time:</b> %s\n〽️ <b>Zip Size:</b> %s\n📅 <b>Date:</b> %s\n📦 <b>Image:</b> %s\n\n🔑 <b>MD5 hash</b>\n<pre>%s</pre>\n\n📝 <b>Latest commit</b>\n<pre>%s</pre>" \
-            "$TOOLCHAIN" "$LINKER" "$BUILD_DURATION" "$ZIP_SIZE" "$BUILD_DATE" "$IMAGES" "$MD5" "$LATEST_COMMIT")
-
-          curl -fsSL -X POST "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendDocument" \
-            -F document=@"$ZIP_NAME" \
-            -F chat_id="$TELEGRAM_CHAT_ID" \
-            -F parse_mode="HTML" \
-            -F caption="$CAPTION"
+          MD5=$(md5sum "$ZIP_NAME" | cut -d' ' -f1) 
