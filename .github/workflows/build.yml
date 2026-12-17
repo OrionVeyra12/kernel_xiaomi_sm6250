@@ -24,7 +24,7 @@ jobs:
             sudo ln -sf /usr/bin/${tool}-12 /usr/local/bin/${tool}
           done
 
-            - name: Setup SukiSU Nova (No KPM)
+      - name: Setup SukiSU Nova (No KPM)
         run: |
           git config --global http.version HTTP/1.1
           git config --global http.postBuffer 524288000
@@ -50,8 +50,17 @@ jobs:
           fi
 
           make O=out ARCH=arm64 $DEFCONFIG
-          ./scripts/config --file out/.config -e KSU -d KPM -d KSU_KPROBES_HOOK
+          ./scripts/config --file out/.config \
+            -e KSU \
+            -d KPM \
+            -d KSU_KPROBES_HOOK \
+            -d LTO_NONE \
+            -e LTO_CLANG \
+            -e THINLTO
           make O=out ARCH=arm64 olddefconfig
+
+          echo "=== Cek Konfigurasi KSU & ThinLTO ==="
+          grep -E "CONFIG_(KSU|LTO_CLANG|THINLTO)=" out/.config || true
 
           make -j$(nproc --all) O=out \
             ARCH=arm64 \
