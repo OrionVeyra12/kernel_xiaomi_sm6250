@@ -36,8 +36,21 @@ jobs:
 
       - name: Patch Makefile.build for ThinLTO
         run: |
-          python3 -c 'p="scripts/Makefile.build"; s=open(p).readlines(); open(p,"w").writelines([l.replace("$(link_multi_deps)","@$@.in").replace("=","= $(file >$@.in,$(link_multi_deps))",1) if l.startswith("cmd_link_multi-") and "$(link_multi_deps)" in l else l for l in s])'
-          grep -n "cmd_link_multi-" scripts/Makefile.build
+          python3 - << 'EOF'
+          import re
+          p = "scripts/Makefile.build"
+          t = open(p).read()
+          pat = re.compile(r"^cmd_link_multi-([ym])\s*=.*(?:\\\n.*)*", re.M)
+          def repl(m):
+              if m.group(1) == "y":
+                  return "cmd_link_multi-y = $(file >$@.in,$(filter-out $(PHONY),$^)) $(LD) $(ld_flags) -r -o $@ @$@.in $(cmd_secanalysis)"
+              return "cmd_link_multi-m = $(file >$@.in,$(filter-out $(PHONY),$^)) $(LD) $(ld_flags) $(LDFLAGS_MODULE) -o $@ @$@.in $(cmd_secanalysis)"
+          t2, n = pat.subn(repl, t)
+          assert n >= 1, "cmd_link_multi tidak ditemukan di scripts/Makefile.build"
+          open(p, "w").write(t2)
+          print(f"Patched {n} rules successfully")
+          EOF
+          grep -n -C 2 "cmd_link_multi-" scripts/Makefile.build
 
       - name: Configure & Build Kernel
         run: |
