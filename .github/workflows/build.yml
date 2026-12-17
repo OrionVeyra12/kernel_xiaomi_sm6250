@@ -59,7 +59,218 @@ jobs:
           open(p, "w").writelines(out)
           print(f"Patched {patched} rules cleanly")
           EOF
-          grep -n -C 2 "cmd_link_multi-" scripts/Makefile.build
+
+      - name: Setup KCAL (AMOLED Default), WALT & Adreno 618 Optimizations
+        run: |
+          python3 - << 'EOF'
+          import os, re, glob
+
+          # 1. Optimasi WALT di source (rotasi task core besar & predictive load)
+          walt_c = "kernel/sched/walt.c"
+          if os.path.exists(walt_c):
+              wt = open(walt_c).read()
+              wt2 = re.sub(r"(sysctl_sched_walt_rotate_big_tasks\s*=\s*)0(\s*;)", r"\g<1>1\2", wt)
+              if wt != wt2:
+                  open(walt_c, "w").write(wt2)
+                  print("WALT: enabled sysctl_sched_walt_rotate_big_tasks=1")
+
+          for gov_f in ["kernel/sched/cpufreq_walt.c", "kernel/sched/cpufreq_schedutil.c"]:
+              if os.path.exists(gov_f):
+                  gt = open(gov_f).read()
+                  gt2 = re.sub(r"(\bpl\s*=\s*)(?:0|false)(\s*;)", r"\g<1>true\2", gt)
+                  if gt != gt2:
+                      open(gov_f, "w").write(gt2)
+                      print(f"WALT: enabled predictive load (pl) in {gov_f}")
+
+          # 2. Optimasi GPU Adreno 618 (KGSL bus_split, idle_timer & POPP)
+          kgsl_pwr = "drivers/gpu/msm/kgsl_pwrctrl.c"
+          if os.path.exists(kgsl_pwr):
+              kt = open(kgsl_pwr).read()
+              kt_orig = kt
+              kt = re.sub(r"(pwr->bus_split\s*=\s*)true(\s*;)", r"\g<1>false\2", kt)
+              kt = re.sub(r"(pwr->popp\s*=\s*)true(\s*;)", r"\g<1>false\2", kt)
+              kt = re.sub(r"(pwr->idle_timer\s*=\s*)\d+(\s*;)", r"\g<1>100\2", kt)
+              if kt != kt_orig:
+                  open(kgsl_pwr, "w").write(kt)
+                  print("Adreno 618: applied KGSL bus_split=false, popp=false, idle_timer=100")
+
+          # 3. KCAL dengan Preset AMOLED Default (256 254 245 | Sat 275 | Val 252 | Cont 262)
+          existing_kcal = glob.glob("drivers/**/*kcal*", recursive=True)
+          if existing_kcal:
+              print("KCAL sudah tersedia di source:", existing_kcal)
+              amoled_defaults = {
+                  "red": "256",
+                  "green": "254",
+                  "blue": "245",
+                  "sat": "275",
+                  "val": "252",
+                  "cont": "262",
+              }
+              for kf in existing_kcal:
+                  if kf.endswith((".c", ".h")):
+                      kt = open(kf).read()
+                      kt_orig = kt
+                      for k_name, k_val in amoled_defaults.items():
+                          kt = re.sub(rf"(\.{k_name}\s*=\s*)\d+", rf"\g<1>{k_val}", kt)
+                          kt = re.sub(rf"(kcal_{k_name}\s*=\s*)\d+", rf"\g<1>{k_val}", kt)
+                      if kt != kt_orig:
+                          open(kf, "w").write(kt)
+                          print(f"KCAL: AMOLED preset applied to {kf}")
+          else:
+              pcc_c = "drivers/gpu/drm/msm/sde/sde_hw_color_proc_v4.c"
+              msm_mk = "drivers/gpu/drm/msm/Makefile"
+              if os.path.exists(pcc_c) and os.path.exists(msm_mk):
+                  kcal_h = "\n".join([
+                      "#ifndef _SDE_KCAL_CTRL_H",
+                      "#define _SDE_KCAL_CTRL_H",
+                      "",
+                      "#include <linux/types.h>",
+                      "",
+                      "struct sde_kcal_data {",
+                      "\tu16 red;",
+                      "\tu16 green;",
+                      "\tu16 blue;",
+                      "\tu16 min;",
+                      "\tu16 sat;",
+                      "\tu16 val;",
+                      "\tu16 cont;",
+                      "\tu16 hue;",
+                      "\tbool enable;",
+                      "};",
+                      "",
+                      "struct sde_kcal_data *sde_kcal_get(void);",
+                      "",
+                      "#endif",
+                      ""
+                  ])
+                  kcal_c = "\n".join([
+                      "#include <linux/module.h>",
+                      "#include <linux/platform_device.h>",
+                      "#include <linux/kernel.h>",
+                      "#include \"sde_kcal_ctrl.h\"",
+                      "",
+                      "static struct sde_kcal_data kcal_lut = {",
+                      "\t.red = 256,",
+                      "\t.green = 254,",
+                      "\t.blue = 245,",
+                      "\t.min = 35,",
+                      "\t.sat = 275,",
+                      "\t.val = 252,",
+                      "\t.cont = 262,",
+                      "\t.hue = 0,",
+                      "\t.enable = true,",
+                      "};",
+                      "",
+                      "struct sde_kcal_data *sde_kcal_get(void)",
+                      "{",
+                      "\treturn &kcal_lut;",
+                      "}",
+                      "",
+                      "module_param_named(kcal_red, kcal_lut.red, ushort, 0644);",
+                      "module_param_named(kcal_green, kcal_lut.green, ushort, 0644);",
+                      "module_param_named(kcal_blue, kcal_lut.blue, ushort, 0644);",
+                      "module_param_named(kcal_min, kcal_lut.min, ushort, 0644);",
+                      "module_param_named(kcal_sat, kcal_lut.sat, ushort, 0644);",
+                      "module_param_named(kcal_val, kcal_lut.val, ushort, 0644);",
+                      "module_param_named(kcal_cont, kcal_lut.cont, ushort, 0644);",
+                      "module_param_named(kcal_hue, kcal_lut.hue, ushort, 0644);",
+                      "module_param_named(kcal_enable, kcal_lut.enable, bool, 0644);",
+                      "",
+                      "static ssize_t kcal_store(struct device *dev, struct device_attribute *attr,",
+                      "\t\t\t  const char *buf, size_t count)",
+                      "{",
+                      "\tint r, g, b;",
+                      "\tif (sscanf(buf, \"%d %d %d\", &r, &g, &b) != 3)",
+                      "\t\treturn -EINVAL;",
+                      "\tkcal_lut.red = clamp_t(int, r, kcal_lut.min, 256);",
+                      "\tkcal_lut.green = clamp_t(int, g, kcal_lut.min, 256);",
+                      "\tkcal_lut.blue = clamp_t(int, b, kcal_lut.min, 256);",
+                      "\treturn count;",
+                      "}",
+                      "",
+                      "static ssize_t kcal_show(struct device *dev, struct device_attribute *attr,",
+                      "\t\t\t char *buf)",
+                      "{",
+                      "\treturn scnprintf(buf, PAGE_SIZE, \"%d %d %d\\n\",",
+                      "\t\t\t kcal_lut.red, kcal_lut.green, kcal_lut.blue);",
+                      "}",
+                      "",
+                      "static DEVICE_ATTR_RW(kcal);",
+                      "",
+                      "static int __init sde_kcal_ctrl_init(void)",
+                      "{",
+                      "\tstruct platform_device *pdev;",
+                      "\tpdev = platform_device_register_simple(\"kcal_ctrl\", 0, NULL, 0);",
+                      "\tif (IS_ERR(pdev))",
+                      "\t\treturn PTR_ERR(pdev);",
+                      "\treturn device_create_file(&pdev->dev, &dev_attr_kcal);",
+                      "}",
+                      "late_initcall(sde_kcal_ctrl_init);",
+                      ""
+                  ])
+                  open("drivers/gpu/drm/msm/sde/sde_kcal_ctrl.h", "w").write(kcal_h)
+                  open("drivers/gpu/drm/msm/sde/sde_kcal_ctrl.c", "w").write(kcal_c)
+
+                  mk = open(msm_mk).read()
+                  if "sde_kcal_ctrl.o" not in mk:
+                      mk += "\nmsm_drm-y += sde/sde_kcal_ctrl.o\n"
+                      open(msm_mk, "w").write(mk)
+
+                  pcc_txt = open(pcc_c).read()
+                  payload_m = re.search(r"(\b([a-zA-Z0-9_]+)\s*=\s*hw_cfg->payload\s*;)", pcc_txt)
+                  if payload_m and "sde_kcal_ctrl.h" not in pcc_txt:
+                      v = payload_m.group(2)
+                      hook_code = "\n".join([
+                          payload_m.group(1),
+                          "\t{",
+                          "\t\tstruct sde_kcal_data *kcal = sde_kcal_get();",
+                          "\t\tstatic struct drm_msm_pcc kcal_pcc;",
+                          "\t\tif (kcal && kcal->enable) {",
+                          "\t\t\ts64 r = clamp_t(int, kcal->red, kcal->min, 256);",
+                          "\t\t\ts64 g = clamp_t(int, kcal->green, kcal->min, 256);",
+                          "\t\t\ts64 b = clamp_t(int, kcal->blue, kcal->min, 256);",
+                          "\t\t\ts64 sat_fp = ((s64)clamp_t(int, kcal->sat, 128, 383) - 128) * 32768 / 127;",
+                          "\t\t\ts64 inv_sat = 32768 - sat_fp;",
+                          "\t\t\ts64 vc = ((s64)clamp_t(int, kcal->val, 128, 383) * (s64)clamp_t(int, kcal->cont, 128, 383) * 32768) / 65025;",
+                          "\t\t\ts64 sr = (r * vc) >> 8;",
+                          "\t\t\ts64 sg = (g * vc) >> 8;",
+                          "\t\t\ts64 sb = (b * vc) >> 8;",
+                          "\t\t\ts64 rr0 = ((inv_sat * 9798) >> 15) + sat_fp;",
+                          "\t\t\ts64 gg0 = ((inv_sat * 19235) >> 15) + sat_fp;",
+                          "\t\t\ts64 bb0 = ((inv_sat * 3735) >> 15) + sat_fp;",
+                          "\t\t\ts64 rg0 = (inv_sat * 19235) >> 15;",
+                          "\t\t\ts64 rb0 = (inv_sat * 3735) >> 15;",
+                          "\t\t\ts64 gr0 = (inv_sat * 9798) >> 15;",
+                          "\t\t\ts64 gb0 = (inv_sat * 3735) >> 15;",
+                          "\t\t\ts64 br0 = (inv_sat * 9798) >> 15;",
+                          "\t\t\ts64 bg0 = (inv_sat * 19235) >> 15;",
+                          "\t\t\ts64 c_off = ((255 - (s64)clamp_t(int, kcal->cont, 128, 383)) * 16384) / 255;",
+                          "\t\t\tmemset(&kcal_pcc, 0, sizeof(kcal_pcc));",
+                          "\t\t\tkcal_pcc.r.r = (u32)((rr0 * sr) >> 15);",
+                          "\t\t\tkcal_pcc.r.g = (u32)((rg0 * sr) >> 15);",
+                          "\t\t\tkcal_pcc.r.b = (u32)((rb0 * sr) >> 15);",
+                          "\t\t\tkcal_pcc.g.r = (u32)((gr0 * sg) >> 15);",
+                          "\t\t\tkcal_pcc.g.g = (u32)((gg0 * sg) >> 15);",
+                          "\t\t\tkcal_pcc.g.b = (u32)((gb0 * sg) >> 15);",
+                          "\t\t\tkcal_pcc.b.r = (u32)((br0 * sb) >> 15);",
+                          "\t\t\tkcal_pcc.b.g = (u32)((bg0 * sb) >> 15);",
+                          "\t\t\tkcal_pcc.b.b = (u32)((bb0 * sb) >> 15);",
+                          "\t\t\tkcal_pcc.r.c = (u32)c_off;",
+                          "\t\t\tkcal_pcc.g.c = (u32)c_off;",
+                          "\t\t\tkcal_pcc.b.c = (u32)c_off;",
+                          f"\t\t\tif ({v}) {{",
+                          f"\t\t\t\tkcal_pcc.r.r = (u32)(((s64)(s32){v}->r.r * (s64)(s32)kcal_pcc.r.r) >> 15);",
+                          f"\t\t\t\tkcal_pcc.g.g = (u32)(((s64)(s32){v}->g.g * (s64)(s32)kcal_pcc.g.g) >> 15);",
+                          f"\t\t\t\tkcal_pcc.b.b = (u32)(((s64)(s32){v}->b.b * (s64)(s32)kcal_pcc.b.b) >> 15);",
+                          "\t\t\t}",
+                          f"\t\t\t{v} = &kcal_pcc;",
+                          "\t\t}",
+                          "\t}"
+                      ])
+                      pcc_txt = '#include "sde_kcal_ctrl.h"\n' + pcc_txt.replace(payload_m.group(1), hook_code, 1)
+                      open(pcc_c, "w").write(pcc_txt)
+                      print("KCAL: AMOLED preset & SDE PCC driver injected successfully")
+          EOF
 
       - name: Configure & Build Kernel
         run: |
@@ -85,6 +296,9 @@ jobs:
             -d LTO_NONE \
             -e LTO_CLANG \
             -e THINLTO \
+            -e SCHED_WALT \
+            -e CPU_FREQ_GOV_WALT \
+            -e SCHED_TUNE \
             -e TCP_CONG_ADVANCED \
             -e TCP_CONG_BBR \
             -e DEFAULT_BBR \
@@ -95,11 +309,28 @@ jobs:
             -e MQ_IOSCHED_KYBER \
             -e SCSI_MQ_DEFAULT
 
-          KYBER_DEF=$(grep -rh "config .*DEFAULT.*KYBER" block/Kconfig* 2>/dev/null | awk '{print $2}' | head -n 1)
-          [ -n "$KYBER_DEF" ] && ./scripts/config --file out/.config -e "$KYBER_DEF"
+          if grep -q "config CPU_FREQ_DEFAULT_GOV_WALT" drivers/cpufreq/Kconfig 2>/dev/null; then
+            ./scripts/config --file out/.config \
+              -e CPU_FREQ_DEFAULT_GOV_WALT \
+              -d CPU_FREQ_DEFAULT_GOV_SCHEDUTIL \
+              -d CPU_FREQ_DEFAULT_GOV_PERFORMANCE \
+              -d CPU_FREQ_DEFAULT_GOV_ONDEMAND \
+              -d CPU_FREQ_DEFAULT_GOV_INTERACTIVE \
+              -d CPU_FREQ_DEFAULT_GOV_CONSERVATIVE \
+              -d CPU_FREQ_DEFAULT_GOV_POWERSAVE
+          fi
 
-          KCAL_CFG=$(grep -rh "config .*KCAL" drivers/ 2>/dev/null | awk '{print $2}' | head -n 1)
-          [ -n "$KCAL_CFG" ] && ./scripts/config --file out/.config -e "$KCAL_CFG"
+          for cfg in $(grep -rh "config .*DEFAULT.*KYBER" block/Kconfig* 2>/dev/null | awk '{print $2}'); do
+            ./scripts/config --file out/.config -e "$cfg"
+          done
+
+          for cfg in $(grep -rh "config .*KCAL" drivers/ 2>/dev/null | awk '{print $2}'); do
+            ./scripts/config --file out/.config -e "$cfg"
+          done
+
+          for cfg in $(grep -rhE "config .*(ADRENO_IDLER|GPU_BOOST)" drivers/gpu/ 2>/dev/null | awk '{print $2}'); do
+            ./scripts/config --file out/.config -e "$cfg"
+          done
 
           make O=out ARCH=arm64 olddefconfig
 
@@ -107,10 +338,8 @@ jobs:
             python3 -c 'p="block/elevator.c"; t=open(p).read(); open(p,"w").write(t.replace("\"mq-deadline\"","\"kyber\"",1))'
           fi
 
-          echo "=== Cek Konfigurasi KSU, ThinLTO, BBR, Kyber & KCAL ==="
-          grep -E "CONFIG_(KSU|LTO_CLANG|THINLTO|TCP_CONG_BBR|DEFAULT_TCP_CONG|MQ_IOSCHED_KYBER|SCSI_MQ_DEFAULT|.*KCAL)=" out/.config || true
-          echo "=== Cek File Driver KCAL di Source ==="
-          find drivers/gpu/drm/msm -iname "*kcal*" 2>/dev/null || true
+          echo "=== Cek Konfigurasi KSU, ThinLTO, WALT, Adreno 618, BBR, Kyber & KCAL ==="
+          grep -E "CONFIG_(KSU|LTO_CLANG|THINLTO|SCHED_WALT|CPU_FREQ_GOV_WALT|CPU_FREQ_DEFAULT_GOV_WALT|ADRENO_IDLER|.*GPU_BOOST|TCP_CONG_BBR|DEFAULT_TCP_CONG|MQ_IOSCHED_KYBER|SCSI_MQ_DEFAULT|.*KCAL)=" out/.config || true
 
           make -j$(nproc --all) O=out \
             ARCH=arm64 \
@@ -125,7 +354,7 @@ jobs:
             OBJDUMP=llvm-objdump \
             STRIP=llvm-strip
 
-      - name: Pack AnyKernel3
+      - name: Pack AnyKernel3 & Show Commit Summary
         run: |
           if [ -f out/arch/arm64/boot/Image.gz-dtb ]; then
             cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
@@ -142,11 +371,31 @@ jobs:
           [ -f out/arch/arm64/boot/dtbo.img ] && cp out/arch/arm64/boot/dtbo.img AnyKernel3/
           [ -f out/arch/arm64/boot/dtb.img ] && cp out/arch/arm64/boot/dtb.img AnyKernel3/
 
-          ZIP_NAME="SukiSU-Nova-miatoll-$(TZ='Asia/Jakarta' date +%d%m%Y).zip"
+          COMMIT_HASH=$(git rev-parse --short=7 HEAD)
+          COMMIT_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/$(git rev-parse HEAD)"
+          COMMIT_MSG=$(git log -1 --pretty=%s | tr '|' '-')
+          COMMIT_AUTHOR=$(git log -1 --pretty=%an)
+          COMMIT_DATE=$(TZ='Asia/Jakarta' git log -1 --date=format:'%d-%m-%Y %H:%M WIB' --pretty=%cd)
+          BUILD_DATE=$(TZ='Asia/Jakarta' date +%d%m%Y)
+
+          ZIP_NAME="SukiSU-Nova-miatoll-${BUILD_DATE}-${COMMIT_HASH}.zip"
           cd AnyKernel3
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
           cd ..
+          ZIP_SIZE=$(du -h "$ZIP_NAME" | cut -f1)
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
+
+          {
+            echo "### Build Kernel Selesai"
+            echo ""
+            echo "| Keterangan | Detail |"
+            echo "| :--- | :--- |"
+            echo "| **File Zip** | \`$ZIP_NAME\` ($ZIP_SIZE) |"
+            echo "| **Latest Commit** | [\`$COMMIT_HASH\`]($COMMIT_URL) — $COMMIT_MSG |"
+            echo "| **Author** | $COMMIT_AUTHOR ($COMMIT_DATE) |"
+            echo "| **Branch** | \`${GITHUB_REF_NAME}\` |"
+            echo "| **Fitur Aktif** | SukiSU Nova (No KPM), ThinLTO, WALT, Adreno 618, KCAL AMOLED, BBR, Kyber |"
+          } >> $GITHUB_STEP_SUMMARY
 
       - name: Upload Kernel Zip
         uses: actions/upload-artifact@v4
