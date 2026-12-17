@@ -217,59 +217,63 @@ jobs:
                       open(msm_mk, "w").write(mk)
 
                   pcc_txt = open(pcc_c).read()
-                  payload_m = re.search(r"(\b([a-zA-Z0-9_]+)\s*=\s*hw_cfg->payload\s*;)", pcc_txt)
-                  if payload_m and "sde_kcal_ctrl.h" not in pcc_txt:
-                      v = payload_m.group(2)
-                      hook_code = "\n".join([
-                          payload_m.group(1),
-                          "\t{",
-                          "\t\tstruct sde_kcal_data *kcal = sde_kcal_get();",
-                          "\t\tstatic struct drm_msm_pcc kcal_pcc;",
-                          "\t\tif (kcal && kcal->enable) {",
-                          "\t\t\ts64 r = clamp_t(int, kcal->red, kcal->min, 256);",
-                          "\t\t\ts64 g = clamp_t(int, kcal->green, kcal->min, 256);",
-                          "\t\t\ts64 b = clamp_t(int, kcal->blue, kcal->min, 256);",
-                          "\t\t\ts64 sat_fp = ((s64)clamp_t(int, kcal->sat, 128, 383) - 128) * 32768 / 127;",
-                          "\t\t\ts64 inv_sat = 32768 - sat_fp;",
-                          "\t\t\ts64 vc = ((s64)clamp_t(int, kcal->val, 128, 383) * (s64)clamp_t(int, kcal->cont, 128, 383) * 32768) / 65025;",
-                          "\t\t\ts64 sr = (r * vc) >> 8;",
-                          "\t\t\ts64 sg = (g * vc) >> 8;",
-                          "\t\t\ts64 sb = (b * vc) >> 8;",
-                          "\t\t\ts64 rr0 = ((inv_sat * 9798) >> 15) + sat_fp;",
-                          "\t\t\ts64 gg0 = ((inv_sat * 19235) >> 15) + sat_fp;",
-                          "\t\t\ts64 bb0 = ((inv_sat * 3735) >> 15) + sat_fp;",
-                          "\t\t\ts64 rg0 = (inv_sat * 19235) >> 15;",
-                          "\t\t\ts64 rb0 = (inv_sat * 3735) >> 15;",
-                          "\t\t\ts64 gr0 = (inv_sat * 9798) >> 15;",
-                          "\t\t\ts64 gb0 = (inv_sat * 3735) >> 15;",
-                          "\t\t\ts64 br0 = (inv_sat * 9798) >> 15;",
-                          "\t\t\ts64 bg0 = (inv_sat * 19235) >> 15;",
-                          "\t\t\ts64 c_off = ((255 - (s64)clamp_t(int, kcal->cont, 128, 383)) * 16384) / 255;",
-                          "\t\t\tmemset(&kcal_pcc, 0, sizeof(kcal_pcc));",
-                          "\t\t\tkcal_pcc.r.r = (u32)((rr0 * sr) >> 15);",
-                          "\t\t\tkcal_pcc.r.g = (u32)((rg0 * sr) >> 15);",
-                          "\t\t\tkcal_pcc.r.b = (u32)((rb0 * sr) >> 15);",
-                          "\t\t\tkcal_pcc.g.r = (u32)((gr0 * sg) >> 15);",
-                          "\t\t\tkcal_pcc.g.g = (u32)((gg0 * sg) >> 15);",
-                          "\t\t\tkcal_pcc.g.b = (u32)((gb0 * sg) >> 15);",
-                          "\t\t\tkcal_pcc.b.r = (u32)((br0 * sb) >> 15);",
-                          "\t\t\tkcal_pcc.b.g = (u32)((bg0 * sb) >> 15);",
-                          "\t\t\tkcal_pcc.b.b = (u32)((bb0 * sb) >> 15);",
-                          "\t\t\tkcal_pcc.r.c = (u32)c_off;",
-                          "\t\t\tkcal_pcc.g.c = (u32)c_off;",
-                          "\t\t\tkcal_pcc.b.c = (u32)c_off;",
-                          f"\t\t\tif ({v}) {{",
-                          f"\t\t\t\tkcal_pcc.r.r = (u32)(((s64)(s32){v}->r.r * (s64)(s32)kcal_pcc.r.r) >> 15);",
-                          f"\t\t\t\tkcal_pcc.g.g = (u32)(((s64)(s32){v}->g.g * (s64)(s32)kcal_pcc.g.g) >> 15);",
-                          f"\t\t\t\tkcal_pcc.b.b = (u32)(((s64)(s32){v}->b.b * (s64)(s32)kcal_pcc.b.b) >> 15);",
-                          "\t\t\t}",
-                          f"\t\t\t{v} = &kcal_pcc;",
-                          "\t\t}",
-                          "\t}"
-                      ])
-                      pcc_txt = '#include "sde_kcal_ctrl.h"\n' + pcc_txt.replace(payload_m.group(1), hook_code, 1)
-                      open(pcc_c, "w").write(pcc_txt)
-                      print("KCAL: AMOLED preset & SDE PCC driver injected successfully")
+                  fn_m = re.search(r"void\s+sde_hw_dspp_pcc_v4\s*\([^)]*\)\s*\{", pcc_txt)
+                  if fn_m and "drm_msm_pcc" in pcc_txt[fn_m.start():fn_m.start()+1500] and "sde_kcal_ctrl.h" not in pcc_txt:
+                      sub_txt = pcc_txt[fn_m.start():]
+                      payload_m = re.search(r"(\b([a-zA-Z0-9_]+)\s*=\s*hw_cfg->payload\s*;)", sub_txt)
+                      if payload_m:
+                          v = payload_m.group(2)
+                          hook_code = "\n".join([
+                              payload_m.group(1),
+                              "\t{",
+                              "\t\tstruct sde_kcal_data *kcal = sde_kcal_get();",
+                              "\t\tstatic struct drm_msm_pcc kcal_pcc;",
+                              "\t\tif (kcal && kcal->enable) {",
+                              "\t\t\ts64 r = clamp_t(int, kcal->red, kcal->min, 256);",
+                              "\t\t\ts64 g = clamp_t(int, kcal->green, kcal->min, 256);",
+                              "\t\t\ts64 b = clamp_t(int, kcal->blue, kcal->min, 256);",
+                              "\t\t\ts64 sat_fp = ((s64)clamp_t(int, kcal->sat, 128, 383) - 128) * 32768 / 127;",
+                              "\t\t\ts64 inv_sat = 32768 - sat_fp;",
+                              "\t\t\ts64 vc = ((s64)clamp_t(int, kcal->val, 128, 383) * (s64)clamp_t(int, kcal->cont, 128, 383) * 32768) / 65025;",
+                              "\t\t\ts64 sr = (r * vc) >> 8;",
+                              "\t\t\ts64 sg = (g * vc) >> 8;",
+                              "\t\t\ts64 sb = (b * vc) >> 8;",
+                              "\t\t\ts64 rr0 = ((inv_sat * 9798) >> 15) + sat_fp;",
+                              "\t\t\ts64 gg0 = ((inv_sat * 19235) >> 15) + sat_fp;",
+                              "\t\t\ts64 bb0 = ((inv_sat * 3735) >> 15) + sat_fp;",
+                              "\t\t\ts64 rg0 = (inv_sat * 19235) >> 15;",
+                              "\t\t\ts64 rb0 = (inv_sat * 3735) >> 15;",
+                              "\t\t\ts64 gr0 = (inv_sat * 9798) >> 15;",
+                              "\t\t\ts64 gb0 = (inv_sat * 3735) >> 15;",
+                              "\t\t\ts64 br0 = (inv_sat * 9798) >> 15;",
+                              "\t\t\ts64 bg0 = (inv_sat * 19235) >> 15;",
+                              "\t\t\ts64 c_off = ((255 - (s64)clamp_t(int, kcal->cont, 128, 383)) * 16384) / 255;",
+                              "\t\t\tmemset(&kcal_pcc, 0, sizeof(kcal_pcc));",
+                              "\t\t\tkcal_pcc.r.r = (u32)((rr0 * sr) >> 15);",
+                              "\t\t\tkcal_pcc.r.g = (u32)((rg0 * sr) >> 15);",
+                              "\t\t\tkcal_pcc.r.b = (u32)((rb0 * sr) >> 15);",
+                              "\t\t\tkcal_pcc.g.r = (u32)((gr0 * sg) >> 15);",
+                              "\t\t\tkcal_pcc.g.g = (u32)((gg0 * sg) >> 15);",
+                              "\t\t\tkcal_pcc.g.b = (u32)((gb0 * sg) >> 15);",
+                              "\t\t\tkcal_pcc.b.r = (u32)((br0 * sb) >> 15);",
+                              "\t\t\tkcal_pcc.b.g = (u32)((bg0 * sb) >> 15);",
+                              "\t\t\tkcal_pcc.b.b = (u32)((bb0 * sb) >> 15);",
+                              "\t\t\tkcal_pcc.r.c = (u32)c_off;",
+                              "\t\t\tkcal_pcc.g.c = (u32)c_off;",
+                              "\t\t\tkcal_pcc.b.c = (u32)c_off;",
+                              f"\t\t\tif ({v}) {{",
+                              f"\t\t\t\tkcal_pcc.r.r = (u32)(((s64)(s32){v}->r.r * (s64)(s32)kcal_pcc.r.r) >> 15);",
+                              f"\t\t\t\tkcal_pcc.g.g = (u32)(((s64)(s32){v}->g.g * (s64)(s32)kcal_pcc.g.g) >> 15);",
+                              f"\t\t\t\tkcal_pcc.b.b = (u32)(((s64)(s32){v}->b.b * (s64)(s32)kcal_pcc.b.b) >> 15);",
+                              "\t\t\t}",
+                              f"\t\t\t{v} = &kcal_pcc;",
+                              "\t\t}",
+                              "\t}"
+                          ])
+                          sub_txt_new = sub_txt.replace(payload_m.group(1), hook_code, 1)
+                          pcc_txt = '#include "sde_kcal_ctrl.h"\n' + pcc_txt[:fn_m.start()] + sub_txt_new
+                          open(pcc_c, "w").write(pcc_txt)
+                          print("KCAL: AMOLED preset & SDE PCC driver injected into sde_hw_dspp_pcc_v4")
           EOF
 
       - name: Configure & Build Kernel
@@ -338,10 +342,8 @@ jobs:
             python3 -c 'p="block/elevator.c"; t=open(p).read(); open(p,"w").write(t.replace("\"mq-deadline\"","\"kyber\"",1))'
           fi
 
-          echo "=== Cek Konfigurasi KSU, ThinLTO, WALT, Adreno 618, BBR, Kyber & KCAL ==="
-          grep -E "CONFIG_(KSU|LTO_CLANG|THINLTO|SCHED_WALT|CPU_FREQ_GOV_WALT|CPU_FREQ_DEFAULT_GOV_WALT|ADRENO_IDLER|.*GPU_BOOST|TCP_CONG_BBR|DEFAULT_TCP_CONG|MQ_IOSCHED_KYBER|SCSI_MQ_DEFAULT|.*KCAL)=" out/.config || true
-
-          make -j$(nproc --all) O=out \
+          set -o pipefail
+          if ! make -j$(nproc --all) O=out \
             ARCH=arm64 \
             CC=clang \
             CLANG_TRIPLE=aarch64-linux-gnu- \
@@ -352,7 +354,29 @@ jobs:
             NM=llvm-nm \
             OBJCOPY=llvm-objcopy \
             OBJDUMP=llvm-objdump \
-            STRIP=llvm-strip
+            STRIP=llvm-strip 2>&1 | tee build.log; then
+            echo ""
+            echo "=========================================="
+            echo "   FILTER ERROR (Error 1 / Error 2)       "
+            echo "=========================================="
+            grep -n -C 2 -E "(: error:|: fatal error:|undefined reference to|Error [12]|\] Error )" build.log | tail -n 80 || true
+            echo ""
+            echo "=========================================="
+            echo "   FILTER WARNING                         "
+            echo "=========================================="
+            grep -n ": warning:" build.log | sed -E 's/^[0-9]+://' | sort -u | tail -n 50 || true
+            {
+              echo "### Build Gagal — Filter Error & Warning"
+              echo '```text'
+              grep -n -C 2 -E "(: error:|: fatal error:|undefined reference to|Error [12]|\] Error )" build.log | tail -n 60 || true
+              echo '```'
+            } >> $GITHUB_STEP_SUMMARY
+            exit 1
+          fi
+
+          echo ""
+          echo "=== FILTER WARNING (BUILD SUKSES) ==="
+          grep -n ": warning:" build.log | sed -E 's/^[0-9]+://' | sort -u | tail -n 40 || true
 
       - name: Pack AnyKernel3 & Show Commit Summary
         run: |
