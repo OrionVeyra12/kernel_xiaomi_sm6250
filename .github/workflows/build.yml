@@ -68,7 +68,6 @@ jobs:
           echo "=== Verified SDClang Path: $(which clang) ==="
           clang --version
           ld.lld --version
-          llvm-ar --version | head -n 2
           if clang --version | grep -qi "Ubuntu clang"; then
             echo "Error: Masih menggunakan Ubuntu clang, bukan SDClang!"
             exit 1
@@ -83,37 +82,6 @@ jobs:
             curl -fsSL "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s nongki && break
             sleep 5
           done
-
-      - name: Patch Makefile.build & lib-ksyms for ThinLTO
-        run: |
-          python3 - << 'EOF'
-          p = "scripts/Makefile.build"
-          lines = open(p).readlines()
-          out = []
-          i = 0
-          patched = 0
-          while i < len(lines):
-              if lines[i].startswith(("cmd_link_multi-y", "cmd_link_multi-m")):
-                  start = i
-                  while lines[i].rstrip().endswith("\\") and i + 1 < len(lines):
-                      i += 1
-                  block = "".join(lines[start:i + 1])
-                  if "$(link_multi_deps)" in block:
-                      block = block.replace("$(link_multi_deps)", "@$@.in").replace("=", "= $(file >$@.in,$(link_multi_deps))", 1)
-                      patched += 1
-                  out.append(block)
-              else:
-                  out.append(lines[i])
-              i += 1
-          assert patched >= 1, "cmd_link_multi tidak ditemukan"
-          open(p, "w").writelines(out)
-          print(f"Patched {patched} rules cleanly")
-          EOF
-
-          if [ -f arch/arm64/lib/Makefile ] && ! grep -q "CFLAGS_REMOVE_lib-ksyms.o" arch/arm64/lib/Makefile; then
-            echo 'CFLAGS_REMOVE_lib-ksyms.o = $(CC_FLAGS_LTO)' >> arch/arm64/lib/Makefile
-            echo "Disabled LTO on arch/arm64/lib/lib-ksyms.o"
-          fi
 
       - name: Setup KCAL, WALT, Adreno 618, LPDDR4X 8GB & EXT4/Dynamic Optimizations
         run: |
@@ -387,9 +355,9 @@ jobs:
             -e OVERLAY_FS \
             -d LOCALVERSION_AUTO \
             --set-str LOCALVERSION "" \
-            -d LTO_NONE \
-            -e LTO_CLANG \
-            -e THINLTO \
+            -e LTO_NONE \
+            -d LTO_CLANG \
+            -d THINLTO \
             -e ARM64_LSE_ATOMICS \
             -e ARM64_VHE \
             -e ARM64_CRYPTO \
@@ -606,7 +574,7 @@ jobs:
               f"| **Compiler** | `{clang_ver}` |",
               f"| **Device / Branch** | `miatoll` (`sm6250`) — Branch `{branch}` |",
               f"| **Checksum** | MD5: `{md5_hash}` · SHA256: `{sha256_hash}...` |",
-              "| **Fitur Aktif** | SukiSU Nova (No KPM), OverlayFS, ThinLTO, ARMv8-A (64/32-bit), EXT4 & Dynamic Partitions, WALT, Adreno 618, LPDDR4X 8GB, KCAL AMOLED, BBR, Kyber |",
+              "| **Fitur Aktif** | SukiSU Nova (No KPM), OverlayFS, ARMv8-A (64/32-bit), EXT4 & Dynamic Partitions, WALT, Adreno 618, LPDDR4X 8GB, KCAL AMOLED, BBR, Kyber |",
               "",
               "### Detail Latest Commit",
               "| Atribut | Keterangan |",
