@@ -24,7 +24,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex git git-lfs libncurses5 libssl-dev libelf-dev python3 zip zstd \
-            lld-12 llvm-12 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+            lld-14 llvm-14 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
           for i in 1 2 3; do
             rm -rf sdclang
@@ -54,8 +54,8 @@ jobs:
           SDCLANG_LIB=$(find "$PWD/sdclang" -maxdepth 4 -type d \( -name "lib" -o -name "lib64" \) 2>/dev/null | paste -sd: -)
 
           for tool in ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
-            if [ ! -x "$SDCLANG_BIN/$tool" ] && [ -x "/usr/bin/${tool}-12" ]; then
-              sudo ln -sf "/usr/bin/${tool}-12" "/usr/local/bin/${tool}"
+            if [ ! -x "$SDCLANG_BIN/$tool" ] && [ -x "/usr/bin/${tool}-14" ]; then
+              sudo ln -sf "/usr/bin/${tool}-14" "/usr/local/bin/${tool}"
             fi
           done
 
@@ -67,6 +67,8 @@ jobs:
 
           echo "=== Verified SDClang Path: $(which clang) ==="
           clang --version
+          ld.lld --version
+          llvm-ar --version | head -n 2
           if clang --version | grep -qi "Ubuntu clang"; then
             echo "Error: Masih menggunakan Ubuntu clang, bukan SDClang!"
             exit 1
@@ -82,7 +84,7 @@ jobs:
             sleep 5
           done
 
-      - name: Patch Makefile.build for ThinLTO
+      - name: Patch Makefile.build & lib-ksyms for ThinLTO
         run: |
           python3 - << 'EOF'
           p = "scripts/Makefile.build"
@@ -107,6 +109,11 @@ jobs:
           open(p, "w").writelines(out)
           print(f"Patched {patched} rules cleanly")
           EOF
+
+          if [ -f arch/arm64/lib/Makefile ] && ! grep -q "CFLAGS_REMOVE_lib-ksyms.o" arch/arm64/lib/Makefile; then
+            echo 'CFLAGS_REMOVE_lib-ksyms.o = $(CC_FLAGS_LTO)' >> arch/arm64/lib/Makefile
+            echo "Disabled LTO on arch/arm64/lib/lib-ksyms.o"
+          fi
 
       - name: Setup KCAL, WALT, Adreno 618, LPDDR4X 8GB & EXT4/Dynamic Optimizations
         run: |
