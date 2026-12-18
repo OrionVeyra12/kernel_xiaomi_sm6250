@@ -65,7 +65,7 @@ jobs:
           print(f"Patched {patched} rules cleanly")
           EOF
 
-      - name: Setup KCAL (AMOLED Default), WALT & Adreno 618 Optimizations
+      - name: Setup KCAL (AMOLED Default), WALT, Adreno 618 & LPDDR4X 8GB RAM Optimizations
         run: |
           python3 - << 'EOF'
           import os, re, glob
@@ -99,7 +99,24 @@ jobs:
                   open(kgsl_pwr, "w").write(kt)
                   print("Adreno 618: applied KGSL bus_split=false, popp=false, idle_timer=100")
 
-          # 3. KCAL dengan Preset AMOLED Default (256 254 245 | Sat 275 | Val 252 | Cont 262)
+          # 3. Optimasi RAM 8GB LPDDR4X 1866MHz (VM Reclaim, Writeback & ZRAM LZ4)
+          mm_patches = [
+              ("mm/vmscan.c", r"(int\s+vm_swappiness\s*=\s*)\d+(\s*;)", r"\g<1>40\2", "vm_swappiness=40"),
+              ("mm/dcache.c", r"(int\s+sysctl_vfs_cache_pressure[^=]*=\s*)\d+(\s*;)", r"\g<1>75\2", "vfs_cache_pressure=75"),
+              ("mm/page-writeback.c", r"(int\s+vm_dirty_background_ratio\s*=\s*)\d+(\s*;)", r"\g<1>15\2", "dirty_background_ratio=15"),
+              ("mm/page-writeback.c", r"(int\s+vm_dirty_ratio\s*=\s*)\d+(\s*;)", r"\g<1>30\2", "dirty_ratio=30"),
+              ("mm/swap.c", r"(int\s+page_cluster\s*=\s*)\d+(\s*;)", r"\g<1>0\2", "page_cluster=0"),
+              ("drivers/block/zram/zram_drv.c", r'(default_compressor\s*=\s*)"[^"]+"', r'\g<1>"lz4"', 'zram_compressor="lz4"'),
+          ]
+          for fpath, pat, rep, label in mm_patches:
+              if os.path.exists(fpath):
+                  src = open(fpath).read()
+                  dst = re.sub(pat, rep, src)
+                  if src != dst:
+                      open(fpath, "w").write(dst)
+                      print(f"RAM 8GB LPDDR4X: applied {label} in {fpath}")
+
+          # 4. KCAL dengan Preset AMOLED Default (256 254 245 | Sat 275 | Val 252 | Cont 262)
           existing_kcal = glob.glob("drivers/**/*kcal*", recursive=True)
           if existing_kcal:
               print("KCAL sudah tersedia di source:", existing_kcal)
@@ -324,7 +341,17 @@ jobs:
             -e DEFAULT_FQ \
             --set-str DEFAULT_TCP_CONG "bbr" \
             -e MQ_IOSCHED_KYBER \
-            -e SCSI_MQ_DEFAULT
+            -e SCSI_MQ_DEFAULT \
+            -e ZRAM \
+            -e ZSMALLOC \
+            -e CRYPTO_LZ4 \
+            -e CRYPTO_LZ4HC \
+            -e COMPACTION \
+            -e PSI
+
+          if grep -q "config ZRAM_DEF_COMP_LZ4" drivers/block/zram/Kconfig 2>/dev/null; then
+            ./scripts/config --file out/.config -e ZRAM_DEF_COMP_LZ4
+          fi
 
           if grep -q "config CPU_FREQ_DEFAULT_GOV_WALT" drivers/cpufreq/Kconfig 2>/dev/null; then
             ./scripts/config --file out/.config \
@@ -476,7 +503,7 @@ jobs:
               f"| **Compiler** | `{clang_ver}` |",
               f"| **Device / Branch** | `miatoll` (`sm6250`) — Branch `{branch}` |",
               f"| **Checksum** | MD5: `{md5_hash}` · SHA256: `{sha256_hash}...` |",
-              "| **Fitur Aktif** | SukiSU Nova (No KPM), OverlayFS, ThinLTO, WALT, Adreno 618, KCAL AMOLED, BBR, Kyber |",
+              "| **Fitur Aktif** | SukiSU Nova (No KPM), OverlayFS, ThinLTO, WALT, Adreno 618, LPDDR4X 8GB (LZ4/VM), KCAL AMOLED, BBR, Kyber |",
               "",
               "### Detail Latest Commit",
               "| Atribut | Keterangan |",
