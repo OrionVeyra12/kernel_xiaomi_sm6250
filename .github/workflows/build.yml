@@ -23,7 +23,7 @@ jobs:
       - name: Install Dependencies & Prebuilt SDClang 14.1.5
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python3 zip \
+          sudo apt-get install -y bc bison build-essential ccache curl flex git git-lfs libssl-dev libelf-dev python3 zip zstd \
             lld-12 llvm-12 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
           for i in 1 2 3; do
@@ -32,20 +32,26 @@ jobs:
             sleep 5
           done
 
-          if [ -d "$PWD/sdclang/tools/bin" ]; then
-            SDCLANG_BIN="$PWD/sdclang/tools/bin"
-          elif [ -d "$PWD/sdclang/bin" ]; then
-            SDCLANG_BIN="$PWD/sdclang/bin"
-          else
-            echo "Error: Direktori bin SDClang tidak ditemukan:"
-            ls -la "$PWD/sdclang"
+          git -C sdclang lfs pull || true
+
+          for archive in sdclang/*.tar.gz sdclang/*.tgz sdclang/*.tar.xz sdclang/*.tar.zst; do
+            [ -f "$archive" ] && tar -xf "$archive" -C sdclang
+          done
+
+          CLANG_BIN_PATH=$(find "$PWD/sdclang" -maxdepth 4 \( -name "clang" -o -name "clang-14" \) -xtype f -executable 2>/dev/null | head -n 1)
+          if [ -z "$CLANG_BIN_PATH" ]; then
+            echo "Error: Binary clang SDClang tidak ditemukan. Isi direktori sdclang:"
+            find "$PWD/sdclang" -maxdepth 3
             exit 1
           fi
 
-          SDCLANG_LIB=""
-          for d in "$PWD/sdclang/tools/lib64" "$PWD/sdclang/tools/lib" "$PWD/sdclang/lib64" "$PWD/sdclang/lib"; do
-            [ -d "$d" ] && SDCLANG_LIB="${SDCLANG_LIB:+$SDCLANG_LIB:}$d"
-          done
+          SDCLANG_BIN=$(dirname "$CLANG_BIN_PATH")
+          if [ ! -e "$SDCLANG_BIN/clang" ] && [ -e "$SDCLANG_BIN/clang-14" ]; then
+            ln -sf clang-14 "$SDCLANG_BIN/clang"
+            ln -sf clang-14 "$SDCLANG_BIN/clang++"
+          fi
+
+          SDCLANG_LIB=$(find "$PWD/sdclang" -maxdepth 4 -type d \( -name "lib" -o -name "lib64" \) 2>/dev/null | paste -sd: -)
 
           for tool in ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
             if [ ! -x "$SDCLANG_BIN/$tool" ] && [ -x "/usr/bin/${tool}-12" ]; then
@@ -58,7 +64,13 @@ jobs:
 
           export PATH="$SDCLANG_BIN:$PATH"
           [ -n "$SDCLANG_LIB" ] && export LD_LIBRARY_PATH="$SDCLANG_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+          echo "=== Verified SDClang Path: $(which clang) ==="
           clang --version
+          if clang --version | grep -qi "Ubuntu clang"; then
+            echo "Error: Masih menggunakan Ubuntu clang, bukan SDClang!"
+            exit 1
+          fi
 
       - name: Setup SukiSU Nova (No KPM)
         run: |
@@ -518,7 +530,6 @@ jobs:
           [ -f out/arch/arm64/boot/dtbo.img ] && cp out/arch/arm64/boot/dtbo.img AnyKernel3/
           [ -f out/arch/arm64/boot/dtb.img ] && cp out/arch/arm64/boot/dtb.img AnyKernel3/
 
-          # Sesuaikan banner AnyKernel3, blok boot & Dynamic Partitions otomatis
           if [ -f AnyKernel3/anykernel.sh ]; then
             sed -i "s/^kernel\.string=.*/kernel.string=${KERNEL_NAME} by ${BUILD_USER}/" AnyKernel3/anykernel.sh
             sed -i 's/^BLOCK=.*/BLOCK=auto;/' AnyKernel3/anykernel.sh
@@ -551,7 +562,7 @@ jobs:
 
           kver = open("out/include/config/kernel.release").read().strip() if os.path.exists("out/include/config/kernel.release") else "4.14.357-NeZha"
           build_user = os.environ.get("BUILD_USER", "OrionVeyra")
-          build_host = os.environ.get("BUILD_HOST", "miatoll")
+          build_host = os.environ.get("BUILD_HOST", "ArchLinux")
           clang_ver = sh("clang --version | head -n 1")
 
           server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
