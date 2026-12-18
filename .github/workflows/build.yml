@@ -24,7 +24,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex git git-lfs libncurses5 libssl-dev libelf-dev python3 zip zstd \
-            lld-14 llvm-14 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi binutils-aarch64-linux-gnu
 
           for i in 1 2 3; do
             rm -rf sdclang
@@ -53,12 +53,6 @@ jobs:
 
           SDCLANG_LIB=$(find "$PWD/sdclang" -maxdepth 4 -type d \( -name "lib" -o -name "lib64" \) 2>/dev/null | paste -sd: -)
 
-          for tool in ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
-            if [ ! -x "$SDCLANG_BIN/$tool" ] && [ -x "/usr/bin/${tool}-14" ]; then
-              sudo ln -sf "/usr/bin/${tool}-14" "/usr/local/bin/${tool}"
-            fi
-          done
-
           echo "$SDCLANG_BIN" >> $GITHUB_PATH
           [ -n "$SDCLANG_LIB" ] && echo "LD_LIBRARY_PATH=$SDCLANG_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> $GITHUB_ENV
 
@@ -67,7 +61,7 @@ jobs:
 
           echo "=== Verified SDClang Path: $(which clang) ==="
           clang --version
-          ld.lld --version
+          aarch64-linux-gnu-ld --version | head -n 1
           if clang --version | grep -qi "Ubuntu clang"; then
             echo "Error: Masih menggunakan Ubuntu clang, bukan SDClang!"
             exit 1
@@ -456,12 +450,12 @@ jobs:
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            LD=ld.lld \
-            AR=llvm-ar \
-            NM=llvm-nm \
-            OBJCOPY=llvm-objcopy \
-            OBJDUMP=llvm-objdump \
-            STRIP=llvm-strip \
+            LD=aarch64-linux-gnu-ld \
+            AR=aarch64-linux-gnu-ar \
+            NM=aarch64-linux-gnu-nm \
+            OBJCOPY=aarch64-linux-gnu-objcopy \
+            OBJDUMP=aarch64-linux-gnu-objdump \
+            STRIP=aarch64-linux-gnu-strip \
             KCFLAGS="-Wno-error" \
             KBUILD_BUILD_USER="${BUILD_USER}" \
             KBUILD_BUILD_HOST="${BUILD_HOST}" 2>&1 | tee build.log; then
