@@ -303,9 +303,10 @@ jobs:
           export ARCH=arm64
           export SUBARCH=arm64
 
-          # Bersihkan EXTRAVERSION (seperti -openela / -perf), file localversion*, dan tanda '+'
+          # Bersihkan EXTRAVERSION (seperti -openela / -perf), tanda '+', dan tulis -InterStellar-V1 ke file localversion
           sed -i 's/^EXTRAVERSION =.*/EXTRAVERSION =/' Makefile
           rm -f localversion*
+          echo "-${KERNEL_NAME}" > localversion
           python3 -c 'import os; p="scripts/setlocalversion"; os.path.exists(p) and open(p,"w").write(open(p).read().replace("${scm:++}",""))'
 
           if [ -f arch/arm64/configs/vendor/xiaomi/miatoll_defconfig ]; then
@@ -326,7 +327,7 @@ jobs:
             -d KSU_KPROBES_HOOK \
             -e OVERLAY_FS \
             -d LOCALVERSION_AUTO \
-            --set-str LOCALVERSION "-${KERNEL_NAME}" \
+            --set-str LOCALVERSION "" \
             -d LTO_NONE \
             -e LTO_CLANG \
             -e THINLTO \
@@ -464,7 +465,7 @@ jobs:
           md5_hash = hashlib.md5(data).hexdigest()
           sha256_hash = hashlib.sha256(data).hexdigest()[:16]
 
-          kver = open("out/include/config/kernel.release").read().strip() if os.path.exists("out/include/config/kernel.release") else "4.14-InterStellar-V1"
+          kver = open("out/include/config/kernel.release").read().strip() if os.path.exists("out/include/config/kernel.release") else "4.14.357-InterStellar-V1"
           build_user = os.environ.get("BUILD_USER", "OrionVeyra")
           build_host = os.environ.get("BUILD_HOST", "miatoll")
           clang_ver = sh("clang --version | head -n 1")
