@@ -1,4 +1,4 @@
-name: Build Kernel SukiSU Nova
+name: Build Kernel NeZha
 
 on:
   workflow_dispatch:
@@ -7,9 +7,9 @@ on:
       - a
 
 env:
-  KERNEL_NAME: InterStellar-V1
+  KERNEL_NAME: NeZha
   BUILD_USER: OrionVeyra
-  BUILD_HOST: miatoll
+  BUILD_HOST: ArchLinux
 
 jobs:
   build:
@@ -20,14 +20,45 @@ jobs:
         with:
           fetch-depth: 10
 
-      - name: Install Dependencies & Ubuntu Clang 12
+      - name: Install Dependencies & Prebuilt SDClang 14.1.5
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python3 zip \
-            clang-12 lld-12 llvm-12 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
-          for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
-            sudo ln -sf /usr/bin/${tool}-12 /usr/local/bin/${tool}
+            lld-12 llvm-12 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+          for i in 1 2 3; do
+            rm -rf sdclang
+            git clone --depth=1 -b 14 https://github.com/ZyCromerZ/SDClang.git sdclang && break
+            sleep 5
           done
+
+          if [ -d "$PWD/sdclang/tools/bin" ]; then
+            SDCLANG_BIN="$PWD/sdclang/tools/bin"
+          elif [ -d "$PWD/sdclang/bin" ]; then
+            SDCLANG_BIN="$PWD/sdclang/bin"
+          else
+            echo "Error: Direktori bin SDClang tidak ditemukan:"
+            ls -la "$PWD/sdclang"
+            exit 1
+          fi
+
+          SDCLANG_LIB=""
+          for d in "$PWD/sdclang/tools/lib64" "$PWD/sdclang/tools/lib" "$PWD/sdclang/lib64" "$PWD/sdclang/lib"; do
+            [ -d "$d" ] && SDCLANG_LIB="${SDCLANG_LIB:+$SDCLANG_LIB:}$d"
+          done
+
+          for tool in ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
+            if [ ! -x "$SDCLANG_BIN/$tool" ] && [ -x "/usr/bin/${tool}-12" ]; then
+              sudo ln -sf "/usr/bin/${tool}-12" "/usr/local/bin/${tool}"
+            fi
+          done
+
+          echo "$SDCLANG_BIN" >> $GITHUB_PATH
+          [ -n "$SDCLANG_LIB" ] && echo "LD_LIBRARY_PATH=$SDCLANG_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> $GITHUB_ENV
+
+          export PATH="$SDCLANG_BIN:$PATH"
+          [ -n "$SDCLANG_LIB" ] && export LD_LIBRARY_PATH="$SDCLANG_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          clang --version
 
       - name: Setup SukiSU Nova (No KPM)
         run: |
@@ -65,12 +96,21 @@ jobs:
           print(f"Patched {patched} rules cleanly")
           EOF
 
-      - name: Setup KCAL (AMOLED Default), WALT, Adreno 618 & LPDDR4X 8GB RAM Optimizations
+      - name: Setup KCAL, WALT, Adreno 618, LPDDR4X 8GB & EXT4/Dynamic Optimizations
         run: |
           python3 - << 'EOF'
           import os, re, glob
 
-          # 1. Optimasi WALT di source (rotasi task core besar & predictive load)
+          # 1. Optimasi EXT4 Journal Commit Interval (5s -> 10s)
+          jbd2_h = "include/linux/jbd2.h"
+          if os.path.exists(jbd2_h):
+              jt = open(jbd2_h).read()
+              jt2 = re.sub(r"(#define\s+JBD2_DEFAULT_MAX_COMMIT_AGE\s+)5\b", r"\g<1>10", jt)
+              if jt != jt2:
+                  open(jbd2_h, "w").write(jt2)
+                  print("EXT4/JBD2: set JBD2_DEFAULT_MAX_COMMIT_AGE to 10s")
+
+          # 2. Optimasi WALT di source (rotasi task core besar & predictive load)
           walt_c = "kernel/sched/walt.c"
           if os.path.exists(walt_c):
               wt = open(walt_c).read()
@@ -87,7 +127,7 @@ jobs:
                       open(gov_f, "w").write(gt2)
                       print(f"WALT: enabled predictive load (pl) in {gov_f}")
 
-          # 2. Optimasi GPU Adreno 618 (KGSL bus_split, idle_timer & POPP)
+          # 3. Optimasi GPU Adreno 618 (KGSL bus_split, idle_timer & POPP)
           kgsl_pwr = "drivers/gpu/msm/kgsl_pwrctrl.c"
           if os.path.exists(kgsl_pwr):
               kt = open(kgsl_pwr).read()
@@ -99,7 +139,7 @@ jobs:
                   open(kgsl_pwr, "w").write(kt)
                   print("Adreno 618: applied KGSL bus_split=false, popp=false, idle_timer=100")
 
-          # 3. Optimasi RAM 8GB LPDDR4X 1866MHz (VM Reclaim, Writeback & ZRAM LZ4)
+          # 4. Optimasi RAM 8GB LPDDR4X 1866MHz (VM Reclaim, Writeback & ZRAM LZ4)
           mm_patches = [
               ("mm/vmscan.c", r"(int\s+vm_swappiness\s*=\s*)\d+(\s*;)", r"\g<1>40\2", "vm_swappiness=40"),
               ("mm/dcache.c", r"(int\s+sysctl_vfs_cache_pressure[^=]*=\s*)\d+(\s*;)", r"\g<1>75\2", "vfs_cache_pressure=75"),
@@ -116,7 +156,7 @@ jobs:
                       open(fpath, "w").write(dst)
                       print(f"RAM 8GB LPDDR4X: applied {label} in {fpath}")
 
-          # 4. KCAL dengan Preset AMOLED Default (256 254 245 | Sat 275 | Val 252 | Cont 262)
+          # 5. KCAL dengan Preset AMOLED Default (256 254 245 | Sat 275 | Val 252 | Cont 262)
           existing_kcal = glob.glob("drivers/**/*kcal*", recursive=True)
           if existing_kcal:
               print("KCAL sudah tersedia di source:", existing_kcal)
@@ -303,7 +343,7 @@ jobs:
           export ARCH=arm64
           export SUBARCH=arm64
 
-          # Bersihkan EXTRAVERSION (seperti -openela / -perf), tanda '+', dan tulis -InterStellar-V1 ke file localversion
+          # Bersihkan EXTRAVERSION, tanda '+', dan tulis -NeZha ke file localversion
           sed -i 's/^EXTRAVERSION =.*/EXTRAVERSION =/' Makefile
           rm -f localversion*
           echo "-${KERNEL_NAME}" > localversion
@@ -331,6 +371,26 @@ jobs:
             -d LTO_NONE \
             -e LTO_CLANG \
             -e THINLTO \
+            -e ARM64_LSE_ATOMICS \
+            -e ARM64_VHE \
+            -e ARM64_CRYPTO \
+            -e COMPAT \
+            -e ARMV8_DEPRECATED \
+            -e SWP_EMULATION \
+            -e CP15_BARRIER_EMULATION \
+            -e SETEND_EMULATION \
+            -e EXT4_FS \
+            -e EXT4_FS_POSIX_ACL \
+            -e EXT4_FS_SECURITY \
+            -e JBD2 \
+            -e F2FS_FS \
+            -e MD \
+            -e BLK_DEV_DM \
+            -e DM_CRYPT \
+            -e DM_VERITY \
+            -e DM_VERITY_FEC \
+            -e DM_INIT \
+            -e DM_UEVENT \
             -e SCHED_WALT \
             -e CPU_FREQ_GOV_WALT \
             -e SCHED_TUNE \
@@ -349,6 +409,22 @@ jobs:
             -e CRYPTO_LZ4HC \
             -e COMPACTION \
             -e PSI
+
+          if [ -f arch/arm64/kernel/vdso32/Makefile ] && grep -q "config COMPAT_VDSO" arch/arm64/Kconfig 2>/dev/null; then
+            ./scripts/config --file out/.config -e COMPAT_VDSO
+          fi
+
+          for cfg in $(grep -rhE "config CRYPTO_.*_ARM64_CE" arch/arm64/crypto/Kconfig* 2>/dev/null | awk '{print $2}'); do
+            ./scripts/config --file out/.config -e "$cfg"
+          done
+
+          for cfg in $(grep -rhE "config (EXT4_ENCRYPTION|FS_ENCRYPTION|EROFS_FS)" fs/ 2>/dev/null | awk '{print $2}'); do
+            ./scripts/config --file out/.config -e "$cfg"
+          done
+
+          for cfg in $(grep -rhE "config DM_(LINEAR|ANDROID_VERITY|VERITY_AVB|BOW|SNAPSHOT)" drivers/md/Kconfig* 2>/dev/null | awk '{print $2}'); do
+            ./scripts/config --file out/.config -e "$cfg"
+          done
 
           if grep -q "config ZRAM_DEF_COMP_LZ4" drivers/block/zram/Kconfig 2>/dev/null; then
             ./scripts/config --file out/.config -e ZRAM_DEF_COMP_LZ4
@@ -399,6 +475,7 @@ jobs:
             OBJCOPY=llvm-objcopy \
             OBJDUMP=llvm-objdump \
             STRIP=llvm-strip \
+            KCFLAGS="-Wno-error" \
             KBUILD_BUILD_USER="${BUILD_USER}" \
             KBUILD_BUILD_HOST="${BUILD_HOST}" 2>&1 | tee build.log; then
             echo ""
@@ -441,6 +518,13 @@ jobs:
           [ -f out/arch/arm64/boot/dtbo.img ] && cp out/arch/arm64/boot/dtbo.img AnyKernel3/
           [ -f out/arch/arm64/boot/dtb.img ] && cp out/arch/arm64/boot/dtb.img AnyKernel3/
 
+          # Sesuaikan banner AnyKernel3, blok boot & Dynamic Partitions otomatis
+          if [ -f AnyKernel3/anykernel.sh ]; then
+            sed -i "s/^kernel\.string=.*/kernel.string=${KERNEL_NAME} by ${BUILD_USER}/" AnyKernel3/anykernel.sh
+            sed -i 's/^BLOCK=.*/BLOCK=auto;/' AnyKernel3/anykernel.sh
+            sed -i 's/^IS_SLOT_DEVICE=.*/IS_SLOT_DEVICE=auto;/' AnyKernel3/anykernel.sh
+          fi
+
           COMMIT_HASH=$(git rev-parse --short=7 HEAD)
           BUILD_DATE=$(TZ='Asia/Jakarta' date +%d%m%Y)
           ZIP_NAME="${KERNEL_NAME}-miatoll-${BUILD_DATE}-${COMMIT_HASH}.zip"
@@ -465,7 +549,7 @@ jobs:
           md5_hash = hashlib.md5(data).hexdigest()
           sha256_hash = hashlib.sha256(data).hexdigest()[:16]
 
-          kver = open("out/include/config/kernel.release").read().strip() if os.path.exists("out/include/config/kernel.release") else "4.14.357-InterStellar-V1"
+          kver = open("out/include/config/kernel.release").read().strip() if os.path.exists("out/include/config/kernel.release") else "4.14.357-NeZha"
           build_user = os.environ.get("BUILD_USER", "OrionVeyra")
           build_host = os.environ.get("BUILD_HOST", "miatoll")
           clang_ver = sh("clang --version | head -n 1")
@@ -493,7 +577,7 @@ jobs:
                   recent_lines.append(f"- [`{h_short}`]({server}/{repo}/commit/{h_full}) {msg} — *{auth} ({rtime})*")
 
           summary = [
-              "## Build Kernel InterStellar-V1 Selesai",
+              "## Build Kernel NeZha Selesai",
               "",
               "### Informasi Build & File",
               "| Komponen | Detail |",
@@ -504,7 +588,7 @@ jobs:
               f"| **Compiler** | `{clang_ver}` |",
               f"| **Device / Branch** | `miatoll` (`sm6250`) — Branch `{branch}` |",
               f"| **Checksum** | MD5: `{md5_hash}` · SHA256: `{sha256_hash}...` |",
-              "| **Fitur Aktif** | SukiSU Nova (No KPM), OverlayFS, ThinLTO, WALT, Adreno 618, LPDDR4X 8GB (LZ4/VM), KCAL AMOLED, BBR, Kyber |",
+              "| **Fitur Aktif** | SukiSU Nova (No KPM), OverlayFS, ThinLTO, ARMv8-A (64/32-bit), EXT4 & Dynamic Partitions, WALT, Adreno 618, LPDDR4X 8GB, KCAL AMOLED, BBR, Kyber |",
               "",
               "### Detail Latest Commit",
               "| Atribut | Keterangan |",
