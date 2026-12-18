@@ -23,7 +23,7 @@ jobs:
       - name: Install Dependencies & Prebuilt SDClang 14.1.5
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git git-lfs libssl-dev libelf-dev python3 zip zstd \
+          sudo apt-get install -y bc bison build-essential ccache curl flex git git-lfs libncurses5 libssl-dev libelf-dev python3 zip zstd \
             lld-12 llvm-12 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
           for i in 1 2 3; do
