@@ -77,7 +77,7 @@ jobs:
             sleep 5
           done
 
-      - name: Setup KCAL, WALT, Adreno 618, LPDDR4X 8GB & EXT4/Dynamic Optimizations
+      - name: Setup KCAL, WALT, Adreno 618, LPDDR4X 8GB, UFS 2.1, Wakelock Blocker & EXT4/Dynamic Optimizations
         run: |
           python3 - << 'EOF'
           import os, re, glob
@@ -120,13 +120,14 @@ jobs:
                   open(kgsl_pwr, "w").write(kt)
                   print("Adreno 618: applied KGSL bus_split=false, popp=false, idle_timer=100")
 
-          # 4. Optimasi RAM 8GB LPDDR4X 1866MHz (VM Reclaim, Writeback & ZRAM LZ4)
+          # 4. Optimasi RAM 8GB LPDDR4X 1866MHz & UFS 2.1 Read-Ahead 128KB
           mm_patches = [
               ("mm/vmscan.c", r"(int\s+vm_swappiness\s*=\s*)\d+(\s*;)", r"\g<1>40\2", "vm_swappiness=40"),
               ("mm/dcache.c", r"(int\s+sysctl_vfs_cache_pressure[^=]*=\s*)\d+(\s*;)", r"\g<1>75\2", "vfs_cache_pressure=75"),
               ("mm/page-writeback.c", r"(int\s+vm_dirty_background_ratio\s*=\s*)\d+(\s*;)", r"\g<1>15\2", "dirty_background_ratio=15"),
               ("mm/page-writeback.c", r"(int\s+vm_dirty_ratio\s*=\s*)\d+(\s*;)", r"\g<1>30\2", "dirty_ratio=30"),
               ("mm/swap.c", r"(int\s+page_cluster\s*=\s*)\d+(\s*;)", r"\g<1>0\2", "page_cluster=0"),
+              ("include/linux/mm.h", r"(#define\s+VM_MAX_READAHEAD\s+)\d+", r"\g<1>128", "VM_MAX_READAHEAD=128KB (UFS 2.1)"),
               ("drivers/block/zram/zram_drv.c", r'(default_compressor\s*=\s*)"[^"]+"', r'\g<1>"lz4"', 'zram_compressor="lz4"'),
           ]
           for fpath, pat, rep, label in mm_patches:
@@ -135,9 +136,24 @@ jobs:
                   dst = re.sub(pat, rep, src)
                   if src != dst:
                       open(fpath, "w").write(dst)
-                      print(f"RAM 8GB LPDDR4X: applied {label} in {fpath}")
+                      print(f"Memory/UFS: applied {label} in {fpath}")
 
-          # 5. KCAL dengan Preset AMOLED Default (256 254 245 | Sat 275 | Val 252 | Cont 262)
+          # 5. Wakelock Blocker (IPA_WS, qcom_rx_wakelock, wlan_rx_wake, wlan_wake)
+          wakeup_c = "kernel/power/wakeup.c"
+          if os.path.exists(wakeup_c):
+              wk = open(wakeup_c).read()
+              if "qcom_rx_wakelock" not in wk and "ws->active = true;" in wk:
+                  blocker = (
+                      'if (ws && ws->name && (!strcmp(ws->name, "qcom_rx_wakelock") || '
+                      '!strcmp(ws->name, "wlan_rx_wake") || !strcmp(ws->name, "wlan_wake") || '
+                      '!strcmp(ws->name, "IPA_WS")))\n\t\treturn;\n\n\tws->active = true;'
+                  )
+                  wk2 = wk.replace("ws->active = true;", blocker, 1)
+                  if wk != wk2:
+                      open(wakeup_c, "w").write(wk2)
+                      print("Power: applied QCOM/WLAN wakelock blocker in kernel/power/wakeup.c")
+
+          # 6. KCAL dengan Preset AMOLED Default (256 254 245 | Sat 275 | Val 252 | Cont 262)
           existing_kcal = glob.glob("drivers/**/*kcal*", recursive=True)
           if existing_kcal:
               print("KCAL sudah tersedia di source:", existing_kcal)
@@ -359,6 +375,26 @@ jobs:
             -e SWP_EMULATION \
             -e CP15_BARRIER_EMULATION \
             -e SETEND_EMULATION \
+            -e HZ_300 \
+            -d HZ_100 \
+            -d HZ_250 \
+            -d HZ_1000 \
+            -e WQ_POWER_EFFICIENT_DEFAULT \
+            -d FTRACE \
+            -d FUNCTION_TRACER \
+            -d FUNCTION_GRAPH_TRACER \
+            -d STACK_TRACER \
+            -d DYNAMIC_FTRACE \
+            -d SCHED_DEBUG \
+            -d SLUB_DEBUG \
+            -d DEBUG_LIST \
+            -d DEBUG_SG \
+            -d DEBUG_NOTIFIERS \
+            -d DEBUG_CREDENTIALS \
+            -d DEBUG_PI_LIST \
+            -d PROVE_LOCKING \
+            -d LOCK_STAT \
+            -d DEBUG_LOCK_ALLOC \
             -e EXT4_FS \
             -e EXT4_FS_POSIX_ACL \
             -e EXT4_FS_SECURITY \
@@ -461,7 +497,7 @@ jobs:
             OBJCOPY=aarch64-linux-gnu-objcopy \
             OBJDUMP=aarch64-linux-gnu-objdump \
             STRIP=aarch64-linux-gnu-strip \
-            KCFLAGS="-Wno-error" \
+            KCFLAGS="-Wno-error -mtune=cortex-a76" \
             KBUILD_BUILD_USER="${BUILD_USER}" \
             KBUILD_BUILD_HOST="${BUILD_HOST}" 2>&1 | tee build.log; then
             echo ""
@@ -573,7 +609,7 @@ jobs:
               f"| **Compiler** | `{clang_ver}` |",
               f"| **Device / Branch** | `miatoll` (`sm6250`) — Branch `{branch}` |",
               f"| **Checksum** | MD5: `{md5_hash}` · SHA256: `{sha256_hash}...` |",
-              "| **Fitur Aktif** | SukiSU Nova (No KPM), OverlayFS, ARMv8-A (64/32-bit), EXT4 & Dynamic Partitions, WALT, Adreno 618, LPDDR4X 8GB, KCAL AMOLED, BBR, Kyber |",
+              "| **Fitur Aktif** | SukiSU Nova (No KPM), OverlayFS, ARMv8-A (-mtune=cortex-a76), HZ 300, Power-Efficient WQ, Zero-Debug, EXT4 & Dynamic Partitions, WALT, Adreno 618, LPDDR4X 8GB, UFS 128KB, Wakelock Blocker, KCAL AMOLED, BBR, Kyber |",
               "",
               "### Detail Latest Commit",
               "| Atribut | Keterangan |",
