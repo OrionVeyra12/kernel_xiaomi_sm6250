@@ -203,6 +203,20 @@ jobs:
                   write_file(ksu_kc, ktxt_new)
                   print(f"Set default Kconfig hook choice to {m_sym}")
 
+          def find_matching_brace(text, open_pos):
+              depth = 0
+              pos = open_pos
+              while pos < len(text):
+                  ch = text[pos]
+                  if ch == "{":
+                      depth += 1
+                  elif ch == "}":
+                      depth -= 1
+                      if depth == 0:
+                          return pos
+                  pos += 1
+              return -1
+
           def strip_c_functions(code, func_names):
               pattern = re.compile(
                   r"^[ \t]*(?:static[ \t]+)?(?:inline[ \t]+)?[^{;]*\b(?:" + "|".join(func_names) + r")\s*\(",
@@ -222,21 +236,61 @@ jobs:
                       continue
                   if brace_start == -1:
                       break
-                  depth = 0
-                  pos = brace_start
-                  while pos < len(code):
-                      ch = code[pos]
-                      if ch == "{":
-                          depth += 1
-                      elif ch == "}":
-                          depth -= 1
-                          if depth == 0:
-                              break
-                      pos += 1
-                  end_pos = pos + 1
+                  brace_end = find_matching_brace(code, brace_start)
+                  if brace_end == -1:
+                      break
+                  end_pos = brace_end + 1
                   if end_pos < len(code) and code[end_pos] == "\n":
                       end_pos += 1
                   code = code[:m.start()] + code[end_pos:]
+              return code
+
+          def strip_decls_and_funcs_with_token(code, token):
+              # Hapus prototype/deklarasi top-level yang mengandung token
+              code = re.sub(
+                  r"^[ \t]*[^\n{};]*\b" + re.escape(token) + r"\b[^\n{};]*;\s*\n?",
+                  "",
+                  code,
+                  flags=re.M
+              )
+              # Hapus definisi fungsi top-level yang signature-nya mengandung token
+              sig_pat = re.compile(r"^[a-zA-Z_][\w\s\*]*\(", re.M)
+              pos_search = 0
+              while True:
+                  m = sig_pat.search(code, pos_search)
+                  if not m:
+                      break
+                  tok_check = code[m.start():m.end()]
+                  if re.match(r"^(?:if|for|while|switch|return|sizeof|typeof)\b", tok_check):
+                      pos_search = m.end()
+                      continue
+                  semi_pos = code.find(";", m.end())
+                  brace_start = code.find("{", m.end())
+                  if semi_pos != -1 and (brace_start == -1 or semi_pos < brace_start):
+                      header = code[m.start():semi_pos + 1]
+                      if re.search(rf"\b{re.escape(token)}\b", header):
+                          end_pos = semi_pos + 1
+                          if end_pos < len(code) and code[end_pos] == "\n":
+                              end_pos += 1
+                          code = code[:m.start()] + code[end_pos:]
+                          pos_search = m.start()
+                      else:
+                          pos_search = semi_pos + 1
+                      continue
+                  if brace_start == -1:
+                      break
+                  header = code[m.start():brace_start]
+                  brace_end = find_matching_brace(code, brace_start)
+                  if brace_end == -1:
+                      break
+                  if re.search(rf"\b{re.escape(token)}\b", header):
+                      end_pos = brace_end + 1
+                      if end_pos < len(code) and code[end_pos] == "\n":
+                          end_pos += 1
+                      code = code[:m.start()] + code[end_pos:]
+                      pos_search = m.start()
+                  else:
+                      pos_search = brace_end + 1
               return code
 
           def stub_cache_functions(code):
@@ -250,33 +304,25 @@ jobs:
                   if not m:
                       break
                   brace_start = m.end() - 1
-                  depth = 0
-                  pos = brace_start
-                  while pos < len(code):
-                      ch = code[pos]
-                      if ch == "{":
-                          depth += 1
-                      elif ch == "}":
-                          depth -= 1
-                          if depth == 0:
-                              break
-                      pos += 1
-                  body = code[brace_start:pos + 1]
+                  brace_end = find_matching_brace(code, brace_start)
+                  if brace_end == -1:
+                      break
+                  body = code[brace_start:brace_end + 1]
                   if "->cache" in body:
                       sig = code[m.start():brace_start]
                       ret_stmt = "return;" if re.search(r"\bvoid\b", sig.split("(")[0]) else "return 0;"
                       replacement = f"{{\n\t{ret_stmt}\n}}"
-                      code = code[:brace_start] + replacement + code[pos + 1:]
+                      code = code[:brace_start] + replacement + code[brace_end + 1:]
                       pos_search = brace_start + len(replacement)
                   else:
-                      pos_search = pos + 1
+                      pos_search = brace_end + 1
               return code
 
           has_seccomp_bitmap_cache = os.path.exists("kernel/seccomp.c") and ("action_cache" in read_file("kernel/seccomp.c"))
           has_seccomp_filter_count = os.path.exists("include/linux/seccomp.h") and ("filter_count" in read_file("include/linux/seccomp.h"))
           has_proc_ops = os.path.exists("include/linux/proc_fs.h") and ("struct proc_ops" in read_file("include/linux/proc_fs.h"))
           has_vdso_clock_mode = os.path.exists("include/linux/clocksource.h") and ("vdso_clock_mode" in read_file("include/linux/clocksource.h"))
-          has_selinux_policy = os.path.exists("security/selinux/ss/services.h") and ("struct selinux_policy" in read_file("security/selinux/ss/services.h"))
+          has_selinux_rcu_policy = os.path.exists("security/selinux/include/security.h") and bool(re.search(r"\bpolicy\s*;", read_file("security/selinux/include/security.h")))
 
           avc_h_txt = read_file("security/selinux/include/avc.h") if os.path.exists("security/selinux/include/avc.h") else ""
           sec_h_txt = read_file("security/selinux/include/security.h") if os.path.exists("security/selinux/include/security.h") else ""
@@ -375,90 +421,128 @@ jobs:
                                   src
                               )
 
-                          if not has_selinux_policy and fn in ("sepolicy.c", "rules.c"):
-                              src = re.sub(r"\bGFP_KERNEL\b", "GFP_ATOMIC", src)
+                          if not has_selinux_rcu_policy:
+                              if "rcu_access_pointer(selinux_state.policy)" in src:
+                                  src = src.replace(
+                                      "rcu_access_pointer(selinux_state.policy)",
+                                      "(selinux_state.initialized && selinux_state.ss != NULL)"
+                                  )
 
-                          if not has_selinux_policy and fn == "rules.c":
-                              src = strip_c_functions(src, [
-                                  "ksu_dup_sepolicy",
-                                  "ksu_destroy_sepolicy",
-                                  "ksu_set_original_types",
-                                  "reset_avc_and_notify",
-                              ])
-                              src = re.sub(r"^[ \t]*struct\s+selinux_policy\b[^;]*;\s*\n?", "", src, flags=re.M)
-                              src = re.sub(r"^[ \t]*mutex_(?:lock|unlock)\s*\(\s*&selinux_state\.policy_mutex\s*\)\s*;\s*\n?", "", src, flags=re.M)
-                              src = re.sub(
-                                  r"^[ \t]*[a-zA-Z_]\w*\s*=\s*(?:rcu_dereference_protected\s*\(\s*)?selinux_state\.policy\b[^;]*;\s*\n?",
-                                  "",
-                                  src,
-                                  flags=re.M
-                              )
-                              src = re.sub(
-                                  r"^[ \t]*if\s*\(\s*!\s*(?:old_pol|pol)\s*\)\s*(?:\{[^{}]*\}|[^;]+;)\s*\n?",
-                                  "",
-                                  src,
-                                  flags=re.M
-                              )
-                              src = re.sub(
-                                  r"^[ \t]*[a-zA-Z_]\w*\s*=\s*ksu_dup_sepolicy\s*\([^;]*\)\s*;\s*\n?",
-                                  "",
-                                  src,
-                                  flags=re.M
-                              )
-                              src = re.sub(
-                                  r"\brcu_access_pointer\s*\(\s*selinux_state\.policy\s*\)",
-                                  "(selinux_state.initialized && selinux_state.ss != NULL)",
-                                  src
-                              )
+                              if fn in ("sepolicy.h", "sepolicy.c", "rules.c"):
+                                  src = re.sub(r"\bGFP_KERNEL\b", "GFP_ATOMIC", src)
+                                  src = strip_decls_and_funcs_with_token(src, "selinux_policy")
+                                  src = strip_decls_and_funcs_with_token(src, "ksu_dup_sepolicy")
+                                  src = strip_decls_and_funcs_with_token(src, "ksu_destroy_sepolicy")
+                                  src = strip_decls_and_funcs_with_token(src, "ksu_set_original_types")
 
-                              notify_fn = (
-                                  "#include <linux/spinlock.h>\n"
-                                  + ('#include "netlabel.h"\n' if netlbl_call and '"netlabel.h"' not in src else "")
-                                  + "static void ksu_selinux_notify_policyload(u32 seqno)\n"
-                                  "{\n"
-                                  f"\t{avc_reset_call}\n"
-                                  "\tselnl_notify_policyload(seqno);\n"
-                                  f"\t{status_update_call}\n"
-                                  + (f"\t{netlbl_call}\n" if netlbl_call else "")
-                                  + "}\n\n"
-                              )
-                              src = re.sub(
-                                  r"(^[ \t]*void\s+apply_kernelsu_rules\s*\()",
-                                  notify_fn + r"\1",
-                                  src,
-                                  count=1,
-                                  flags=re.M
-                              )
-                              src = re.sub(
-                                  r"^[ \t]*db\s*=\s*&[a-zA-Z_]\w*->policydb\s*;",
-                                  "\tif (!selinux_state.initialized || !selinux_state.ss)\n"
-                                  "\t\treturn;\n"
-                                  "\twrite_lock_irq(&selinux_state.ss->policy_rwlock);\n"
-                                  "\tdb = &selinux_state.ss->policydb;",
-                                  src,
-                                  count=1,
-                                  flags=re.M
-                              )
-                              src = re.sub(
-                                  r"^[ \t]*db\s*=\s*&[a-zA-Z_]\w*->policydb\s*;",
-                                  "\tif (!selinux_state.initialized || !selinux_state.ss)\n"
-                                  "\t\treturn -EINVAL;\n"
-                                  "\twrite_lock_irq(&selinux_state.ss->policy_rwlock);\n"
-                                  "\tdb = &selinux_state.ss->policydb;",
-                                  src,
-                                  flags=re.M
-                              )
-                              src = re.sub(
-                                  r"^[ \t]*rcu_assign_pointer\s*\(\s*selinux_state\.policy\s*,[^;]*\)\s*;"
-                                  r"(?:\s*(?:synchronize_rcu|ksu_destroy_sepolicy|reset_avc_and_notify|avc_ss_reset|selnl_notify_policyload|selinux_status_update_policyload|selinux_netlbl_cache_invalidate)\s*\([^;]*\)\s*;)*",
-                                  "\t{\n"
-                                  "\t\tu32 ksu_seqno = ++selinux_state.ss->latest_granting;\n"
-                                  "\t\twrite_unlock_irq(&selinux_state.ss->policy_rwlock);\n"
-                                  "\t\tksu_selinux_notify_policyload(ksu_seqno);\n"
-                                  "\t}",
-                                  src,
-                                  flags=re.M
-                              )
+                              if fn == "rules.c":
+                                  notify_fn = (
+                                      "#include <linux/spinlock.h>\n"
+                                      + ('#include "netlabel.h"\n' if netlbl_call and '"netlabel.h"' not in src else "")
+                                      + "static void ksu_selinux_notify_policyload(u32 seqno)\n"
+                                      "{\n"
+                                      f"\t{avc_reset_call}\n"
+                                      "\tselnl_notify_policyload(seqno);\n"
+                                      f"\t{status_update_call}\n"
+                                      + (f"\t{netlbl_call}\n" if netlbl_call else "")
+                                      + "}\n\n"
+                                  )
+                                  first_fn = re.search(r"^[a-zA-Z_][\w\s\*]*\b(?:apply_kernelsu_rules|handle_sepolicy)\s*\(", src, re.M)
+                                  if first_fn:
+                                      src = src[:first_fn.start()] + notify_fn + src[first_fn.start():]
+                                  else:
+                                      src = notify_fn + src
+
+                                  # Hapus pernyataan duplikasi/RCU selinux_policy di dalam tubuh fungsi rules.c
+                                  src = re.sub(r"^[ \t]*[^\n;]*\bstruct\s+selinux_policy\b[^;]*;\s*\n?", "", src, flags=re.M)
+                                  src = re.sub(r"^[ \t]*[^\n;]*\bselinux_state\.policy\b[^;]*;\s*\n?", "", src, flags=re.M)
+                                  src = re.sub(r"^[ \t]*[^\n;]*\bksu_dup_sepolicy\b[^;]*;\s*\n?", "", src, flags=re.M)
+                                  src = re.sub(r"^[ \t]*[^\n;]*\bksu_destroy_sepolicy\b[^;]*;\s*\n?", "", src, flags=re.M)
+                                  src = re.sub(r"^[ \t]*[^\n;]*->latest_granting\b[^;]*;\s*\n?", "", src, flags=re.M)
+                                  src = re.sub(r"^[ \t]*synchronize_rcu\s*\(\s*\)\s*;\s*\n?", "", src, flags=re.M)
+                                  src = re.sub(r"^[ \t]*reset_avc_and_notify\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
+                                  src = re.sub(r"^[ \t]*avc_ss_reset\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
+                                  src = re.sub(r"^[ \t]*selnl_notify_policyload\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
+                                  src = re.sub(r"^[ \t]*selinux_status_update_policyload\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
+                                  src = re.sub(r"^[ \t]*selinux_netlbl_cache_invalidate\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
+
+                                  # Hapus blok if (!old_pol), if (!pol), dan if (!ksu_set_original_types(...))
+                                  for cond_pat in [
+                                      r"if\s*\(\s*!\s*(?:old_pol|pol)\s*\)",
+                                      r"if\s*\(\s*!\s*ksu_set_original_types\b",
+                                  ]:
+                                      while True:
+                                          cm = re.search(cond_pat, src)
+                                          if not cm:
+                                              break
+                                          line_start = src.rfind("\n", 0, cm.start()) + 1
+                                          p_depth = 0
+                                          p_pos = src.find("(", cm.start())
+                                          while p_pos < len(src):
+                                              if src[p_pos] == "(":
+                                                  p_depth += 1
+                                              elif src[p_pos] == ")":
+                                                  p_depth -= 1
+                                                  if p_depth == 0:
+                                                      break
+                                              p_pos += 1
+                                          after = p_pos + 1
+                                          while after < len(src) and src[after] in " \t\r\n":
+                                              after += 1
+                                          if after < len(src) and src[after] == "{":
+                                              b_end = find_matching_brace(src, after)
+                                              end_del = b_end + 1
+                                          else:
+                                              s_end = src.find(";", after)
+                                              end_del = s_end + 1
+                                          if end_del < len(src) and src[end_del] == "\n":
+                                              end_del += 1
+                                          src = src[:line_start] + src[end_del:]
+
+                                  # Ganti db = &pol->policydb; menjadi db = &selinux_state.ss->policydb;
+                                  src = re.sub(
+                                      r"\bdb\s*=\s*&[a-zA-Z_]\w*->policydb\s*;",
+                                      "db = &selinux_state.ss->policydb;",
+                                      src
+                                  )
+
+                                  # Ganti mutex_lock/unlock(&selinux_state.policy_mutex) menjadi policy_rwlock + notifikasi
+                                  lock_pat = re.compile(r"^[ \t]*mutex_lock\s*\(\s*&selinux_state\.policy_mutex\s*\)\s*;", re.M)
+                                  while True:
+                                      lm = lock_pat.search(src)
+                                      if not lm:
+                                          break
+                                      preceding = src[:lm.start()]
+                                      fn_matches = list(re.finditer(r"^[a-zA-Z_][\w\s\*]*\b[a-zA-Z_]\w*\s*\([^;{}]*\)\s*\{", preceding, re.M))
+                                      is_void_fn = False
+                                      if fn_matches:
+                                          fn_sig = fn_matches[-1].group(0)
+                                          is_void_fn = bool(re.match(r"^(?:static\s+)?void\b", fn_sig.strip()))
+                                      ret_err = "return;" if is_void_fn else "return -EINVAL;"
+                                      repl_lock = (
+                                          "\tbool ksu_pol_updated = false;\n"
+                                          "\tu32 ksu_seqno = 0;\n"
+                                          "\tif (!selinux_state.initialized || !selinux_state.ss)\n"
+                                          f"\t\t{ret_err}\n"
+                                          "\twrite_lock_irq(&selinux_state.ss->policy_rwlock);"
+                                      )
+                                      src = src[:lm.start()] + repl_lock + src[lm.end():]
+
+                                  src = re.sub(
+                                      r"^[ \t]*rcu_assign_pointer\s*\(\s*selinux_state\.policy\s*,[^;]*\)\s*;",
+                                      "\tksu_seqno = ++selinux_state.ss->latest_granting;\n"
+                                      "\tksu_pol_updated = true;",
+                                      src,
+                                      flags=re.M
+                                  )
+                                  src = re.sub(
+                                      r"^[ \t]*mutex_unlock\s*\(\s*&selinux_state\.policy_mutex\s*\)\s*;",
+                                      "\twrite_unlock_irq(&selinux_state.ss->policy_rwlock);\n"
+                                      "\tif (ksu_pol_updated)\n"
+                                      "\t\tksu_selinux_notify_policyload(ksu_seqno);",
+                                      src,
+                                      flags=re.M
+                                  )
 
                           if ".handle_inode_event" in src and "ksu_handle_event_compat" not in src:
                               compat_fsnotify = (
