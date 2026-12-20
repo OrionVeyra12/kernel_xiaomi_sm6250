@@ -277,6 +277,9 @@ jobs:
                           if any(sym in src for sym in uaccess_syms) and "linux/uaccess.h" not in src:
                               extra_incs.append("#include <linux/uaccess.h>")
 
+                          if ("put_task_struct" in src or "get_task_struct" in src) and "linux/sched/task.h" not in src:
+                              extra_incs.append("#include <linux/sched/task.h>")
+
                           if any(k in src for k in ("ksys_unshare", "ksys_mount", "ksys_umount")) and "_KSU_KSYS_MOUNT_DEFINED" not in src:
                               extra_defs.append(
                                   "#ifndef _KSU_KSYS_MOUNT_DEFINED\n"
