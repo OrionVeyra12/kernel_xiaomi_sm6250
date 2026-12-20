@@ -227,6 +227,50 @@ jobs:
                           if fn == "seccomp_cache.c" and not has_seccomp_bitmap_cache:
                               src = stub_cache_functions(src)
 
+                          if ".handle_inode_event" in src and "ksu_handle_event_compat" not in src:
+                              compat_fsnotify = (
+                                  "#include <linux/version.h>\n"
+                                  "#include <linux/dcache.h>\n"
+                                  "#include <linux/fsnotify_backend.h>\n"
+                                  "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)\n"
+                                  "static int ksu_handle_event_compat(struct fsnotify_group *group,\n"
+                                  "\t\t\t\t   struct inode *inode,\n"
+                                  "\t\t\t\t   struct fsnotify_mark *inode_mark,\n"
+                                  "\t\t\t\t   struct fsnotify_mark *fanotify_mark,\n"
+                                  "\t\t\t\t   u32 mask, const void *data, int data_type,\n"
+                                  "\t\t\t\t   const unsigned char *file_name, u32 cookie,\n"
+                                  "\t\t\t\t   struct fsnotify_iter_info *iter_info)\n"
+                                  "{\n"
+                                  "\tstruct qstr qname;\n"
+                                  "\tif (!file_name)\n"
+                                  "\t\treturn 0;\n"
+                                  "\tqname = (struct qstr)QSTR_INIT(file_name, strlen((const char *)file_name));\n"
+                                  "\treturn ksu_handle_inode_event(inode_mark, mask,\n"
+                                  "\t\t\t\t      data_type == FSNOTIFY_EVENT_INODE ? (struct inode *)data : NULL,\n"
+                                  "\t\t\t\t      inode, &qname, cookie);\n"
+                                  "}\n"
+                                  "#endif\n"
+                                  "#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 18, 0)\n"
+                                  "static inline int ksu_fsnotify_add_inode_mark(struct fsnotify_mark *mark,\n"
+                                  "\t\t\t\t\t      struct inode *inode, int allow_dups)\n"
+                                  "{\n"
+                                  "\treturn fsnotify_add_mark(mark, mark->group, inode, NULL, allow_dups);\n"
+                                  "}\n"
+                                  "#define fsnotify_add_inode_mark ksu_fsnotify_add_inode_mark\n"
+                                  "#endif\n\n"
+                              )
+                              src = re.sub(
+                                  r"((?:static\s+)?const\s+struct\s+fsnotify_ops\b)",
+                                  compat_fsnotify + r"\1",
+                                  src,
+                                  count=1
+                              )
+                              src = re.sub(
+                                  r"\.handle_inode_event\s*=\s*ksu_handle_inode_event",
+                                  ".handle_event = ksu_handle_event_compat",
+                                  src
+                              )
+
                           extra_incs = []
                           extra_defs = []
 
