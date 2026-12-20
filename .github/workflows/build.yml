@@ -52,10 +52,19 @@ jobs:
           python3 - << 'EOF'
           import os, re
 
+          def read_file(path):
+              with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                  return f.read()
+
+          def write_file(path, content):
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(content)
+
           # 0. Buat header compat include/linux/pgtable.h untuk Linux < 5.8
           pgt_h = "include/linux/pgtable.h"
           if not os.path.exists(pgt_h):
-              open(pgt_h, "w").write(
+              write_file(
+                  pgt_h,
                   "#ifndef _LINUX_PGTABLE_H\n"
                   "#define _LINUX_PGTABLE_H\n\n"
                   "#include <linux/mm.h>\n"
@@ -70,32 +79,32 @@ jobs:
           # 1. Pastikan drivers/Kconfig & drivers/Makefile terhubung ke drivers/kernelsu
           dk = "drivers/Kconfig"
           if os.path.exists(dk):
-              dkt = open(dk).read()
+              dkt = read_file(dk)
               if "drivers/kernelsu/Kconfig" not in dkt:
                   if "\nendmenu" in dkt:
                       dkt = dkt.replace("\nendmenu", '\nsource "drivers/kernelsu/Kconfig"\nendmenu', 1)
                   else:
                       dkt += '\nsource "drivers/kernelsu/Kconfig"\n'
-                  open(dk, "w").write(dkt)
+                  write_file(dk, dkt)
                   print("Linked drivers/kernelsu/Kconfig into drivers/Kconfig")
 
           dm = "drivers/Makefile"
           if os.path.exists(dm):
-              dmt = open(dm).read()
+              dmt = read_file(dm)
               if "kernelsu" not in dmt:
                   dmt += "\nobj-$(CONFIG_KSU) += kernelsu/\n"
-                  open(dm, "w").write(dmt)
+                  write_file(dm, dmt)
                   print("Linked kernelsu into drivers/Makefile")
 
           # 2. Paksa default choice di Kconfig ke Manual Hook jika memakai choice
           ksu_kc = os.path.realpath("drivers/kernelsu/Kconfig")
-          ktxt = open(ksu_kc).read()
+          ktxt = read_file(ksu_kc)
           manual_syms = re.findall(r"^\s*config\s+(KSU_[A-Z0-9_]*MANUAL[A-Z0-9_]*)", ktxt, re.M)
           if manual_syms and "choice" in ktxt:
               m_sym = manual_syms[0]
               ktxt_new = re.sub(r"(^\s*default\s+)KSU_[A-Z0-9_]*(?:HOOK|KPROBE|SYSCALL)[A-Z0-9_]*", rf"\g<1>{m_sym}", ktxt, flags=re.M)
               if ktxt != ktxt_new:
-                  open(ksu_kc, "w").write(ktxt_new)
+                  write_file(ksu_kc, ktxt_new)
                   print(f"Set default Kconfig hook choice to {m_sym}")
 
           def strip_c_functions(code, func_names):
@@ -144,7 +153,7 @@ jobs:
                           if fp in seen_files:
                               continue
                           seen_files.add(fp)
-                          src = open(fp, errors="ignore").read()
+                          src = read_file(fp)
                           orig = src
 
                           if "#include <linux/pgtable.h>" in src:
@@ -286,7 +295,7 @@ jobs:
                               src = prefix + src
 
                           if src != orig:
-                              open(fp, "w").write(src)
+                              write_file(fp, src)
                               print(f"Patched Linux 4.14 compat in {fp}")
                           ksu_src += src + "\n"
 
@@ -297,9 +306,9 @@ jobs:
           has_setresuid = "ksu_handle_setresuid" in ksu_src
 
           # 4. Suntikkan Manual Hook ke fs/*, drivers/input/input.c, dan kernel/sys.c
-          exec_f = "fs/exec.c"
-          if os.path.exists(exec_f):
-              txt = open(exec_f).read()
+          exec_path = "fs/exec.c"
+          if os.path.exists(exec_path):
+              txt = read_file(exec_path)
               if "ksu_handle_execveat" not in txt:
                   decl = "\n#ifdef CONFIG_KSU\n"
                   if has_execveat_flag:
@@ -324,12 +333,12 @@ jobs:
                       if m_err:
                           sub = sub.replace(m_err.group(1), m_err.group(1) + call, 1)
                           txt = txt[:idx] + decl + sub
-                          open(exec_f, "w").write(txt)
+                          write_file(exec_path, txt)
                           print("SukiSU Hook: injected into fs/exec.c")
 
-          open_f = "fs/open.c"
-          if os.path.exists(open_f):
-              txt = open_f.read()
+          faccess_path = "fs/open.c"
+          if os.path.exists(faccess_path):
+              txt = read_file(faccess_path)
               if "ksu_handle_faccessat" not in txt:
                   decl = "\n#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif\n\n"
                   call = "\n#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif\n"
@@ -341,12 +350,12 @@ jobs:
                       if m_chk:
                           sub = sub.replace(m_chk.group(1), call + m_chk.group(1), 1)
                           txt = txt[:idx] + decl + sub
-                          open(open_f, "w").write(txt)
+                          write_file(faccess_path, txt)
                           print("SukiSU Hook: injected into fs/open.c")
 
-          rw_f = "fs/read_write.c"
-          if os.path.exists(rw_f):
-              txt = open(rw_f).read()
+          rw_path = "fs/read_write.c"
+          if os.path.exists(rw_path):
+              txt = read_file(rw_path)
               if "ksu_handle_vfs_read" not in txt:
                   decl = "\n#ifdef CONFIG_KSU\n"
                   if has_vfs_read_flag:
@@ -366,12 +375,12 @@ jobs:
                       if m_chk:
                           sub = sub.replace(m_chk.group(1), call + m_chk.group(1), 1)
                           txt = txt[:idx] + decl + sub
-                          open(rw_f, "w").write(txt)
+                          write_file(rw_path, txt)
                           print("SukiSU Hook: injected into fs/read_write.c")
 
-          stat_f = "fs/stat.c"
-          if os.path.exists(stat_f):
-              txt = open(stat_f).read()
+          stat_path = "fs/stat.c"
+          if os.path.exists(stat_path):
+              txt = read_file(stat_path)
               if "ksu_handle_stat" not in txt:
                   decl = "\n#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif\n\n"
                   call = "\n#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flags);\n#endif\n"
@@ -383,12 +392,12 @@ jobs:
                       if m_chk:
                           sub = sub.replace(m_chk.group(1), call + m_chk.group(1), 1)
                           txt = txt[:idx] + decl + sub
-                          open(stat_f, "w").write(txt)
+                          write_file(stat_path, txt)
                           print("SukiSU Hook: injected into fs/stat.c")
 
-          inp_f = "drivers/input/input.c"
-          if os.path.exists(inp_f):
-              txt = open(inp_f).read()
+          inp_path = "drivers/input/input.c"
+          if os.path.exists(inp_path):
+              txt = read_file(inp_path)
               if "ksu_handle_input_handle_event" not in txt:
                   decl = "\n#ifdef CONFIG_KSU\n"
                   if has_input_flag:
@@ -408,12 +417,12 @@ jobs:
                       if m_chk:
                           sub = sub.replace(m_chk.group(1), call + m_chk.group(1), 1)
                           txt = txt[:idx] + decl + sub
-                          open(inp_f, "w").write(txt)
+                          write_file(inp_path, txt)
                           print("SukiSU Hook: injected into drivers/input/input.c")
 
-          sys_f = "kernel/sys.c"
-          if has_setresuid and os.path.exists(sys_f):
-              txt = open(sys_f).read()
+          sys_path = "kernel/sys.c"
+          if has_setresuid and os.path.exists(sys_path):
+              txt = read_file(sys_path)
               if "ksu_handle_setresuid" not in txt:
                   decl = "\n#ifdef CONFIG_KSU\nextern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);\n#endif\n\n"
                   call = "\n#ifdef CONFIG_KSU\n\tksu_handle_setresuid(ruid, euid, suid);\n#endif\n"
@@ -425,7 +434,7 @@ jobs:
                       if m_chk:
                           sub = sub.replace(m_chk.group(1), call + m_chk.group(1), 1)
                           txt = txt[:idx] + decl + sub
-                          open(sys_f, "w").write(txt)
+                          write_file(sys_path, txt)
                           print("SukiSU Hook: injected into kernel/sys.c (setresuid)")
           EOF
 
@@ -433,7 +442,8 @@ jobs:
         run: |
           python3 - << 'EOF'
           p = "scripts/Makefile.build"
-          lines = open(p).readlines()
+          with open(p, "r") as f:
+              lines = f.readlines()
           out = []
           i = 0
           patched = 0
@@ -451,7 +461,8 @@ jobs:
                   out.append(lines[i])
               i += 1
           assert patched >= 1, "cmd_link_multi tidak ditemukan"
-          open(p, "w").writelines(out)
+          with open(p, "w") as f:
+              f.writelines(out)
           print(f"Patched {patched} rules cleanly")
           EOF
 
@@ -465,42 +476,50 @@ jobs:
           python3 - << 'EOF'
           import os, re, glob
 
+          def read_file(path):
+              with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                  return f.read()
+
+          def write_file(path, content):
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(content)
+
           # 1. Optimasi EXT4 Journal Commit Interval (5s -> 10s)
           jbd2_h = "include/linux/jbd2.h"
           if os.path.exists(jbd2_h):
-              jt = open(jbd2_h).read()
+              jt = read_file(jbd2_h)
               jt2 = re.sub(r"(#define\s+JBD2_DEFAULT_MAX_COMMIT_AGE\s+)5\b", r"\g<1>10", jt)
               if jt != jt2:
-                  open(jbd2_h, "w").write(jt2)
+                  write_file(jbd2_h, jt2)
                   print("EXT4/JBD2: set JBD2_DEFAULT_MAX_COMMIT_AGE to 10s")
 
           # 2. Optimasi WALT di source (rotasi task core besar & predictive load)
           walt_c = "kernel/sched/walt.c"
           if os.path.exists(walt_c):
-              wt = open(walt_c).read()
+              wt = read_file(walt_c)
               wt2 = re.sub(r"(sysctl_sched_walt_rotate_big_tasks\s*=\s*)0(\s*;)", r"\g<1>1\2", wt)
               if wt != wt2:
-                  open(walt_c, "w").write(wt2)
+                  write_file(walt_c, wt2)
                   print("WALT: enabled sysctl_sched_walt_rotate_big_tasks=1")
 
           for gov_f in ["kernel/sched/cpufreq_walt.c", "kernel/sched/cpufreq_schedutil.c"]:
               if os.path.exists(gov_f):
-                  gt = open(gov_f).read()
+                  gt = read_file(gov_f)
                   gt2 = re.sub(r"(\bpl\s*=\s*)(?:0|false)(\s*;)", r"\g<1>true\2", gt)
                   if gt != gt2:
-                      open(gov_f, "w").write(gt2)
+                      write_file(gov_f, gt2)
                       print(f"WALT: enabled predictive load (pl) in {gov_f}")
 
           # 3. Optimasi GPU Adreno 618 (KGSL bus_split, idle_timer & POPP)
           kgsl_pwr = "drivers/gpu/msm/kgsl_pwrctrl.c"
           if os.path.exists(kgsl_pwr):
-              kt = open(kgsl_pwr).read()
+              kt = read_file(kgsl_pwr)
               kt_orig = kt
               kt = re.sub(r"(pwr->bus_split\s*=\s*)true(\s*;)", r"\g<1>false\2", kt)
               kt = re.sub(r"(pwr->popp\s*=\s*)true(\s*;)", r"\g<1>false\2", kt)
               kt = re.sub(r"(pwr->idle_timer\s*=\s*)\d+(\s*;)", r"\g<1>100\2", kt)
               if kt != kt_orig:
-                  open(kgsl_pwr, "w").write(kt)
+                  write_file(kgsl_pwr, kt)
                   print("Adreno 618: applied KGSL bus_split=false, popp=false, idle_timer=100")
 
           # 4. Optimasi RAM 8GB LPDDR4X 1866MHz & UFS 2.1 Read-Ahead 128KB
@@ -515,10 +534,10 @@ jobs:
           ]
           for fpath, pat, rep, label in mm_patches:
               if os.path.exists(fpath):
-                  src = open(fpath).read()
+                  src = read_file(fpath)
                   dst = re.sub(pat, rep, src)
                   if src != dst:
-                      open(fpath, "w").write(dst)
+                      write_file(fpath, dst)
                       print(f"Memory/UFS: applied {label} in {fpath}")
 
           # 5. KCAL dengan Preset AMOLED Default (256 254 245 | Sat 275 | Val 252 | Cont 262)
@@ -535,13 +554,13 @@ jobs:
               }
               for kf in existing_kcal:
                   if kf.endswith((".c", ".h")):
-                      kt = open(kf).read()
+                      kt = read_file(kf)
                       kt_orig = kt
                       for k_name, k_val in amoled_defaults.items():
                           kt = re.sub(rf"(\.{k_name}\s*=\s*)\d+", rf"\g<1>{k_val}", kt)
                           kt = re.sub(rf"(kcal_{k_name}\s*=\s*)\d+", rf"\g<1>{k_val}", kt)
                       if kt != kt_orig:
-                          open(kf, "w").write(kt)
+                          write_file(kf, kt)
                           print(f"KCAL: AMOLED preset applied to {kf}")
           else:
               pcc_c = "drivers/gpu/drm/msm/sde/sde_hw_color_proc_v4.c"
@@ -635,15 +654,15 @@ jobs:
                       "late_initcall(sde_kcal_ctrl_init);",
                       ""
                   ])
-                  open("drivers/gpu/drm/msm/sde/sde_kcal_ctrl.h", "w").write(kcal_h)
-                  open("drivers/gpu/drm/msm/sde/sde_kcal_ctrl.c", "w").write(kcal_c)
+                  write_file("drivers/gpu/drm/msm/sde/sde_kcal_ctrl.h", kcal_h)
+                  write_file("drivers/gpu/drm/msm/sde/sde_kcal_ctrl.c", kcal_c)
 
-                  mk = open(msm_mk).read()
+                  mk = read_file(msm_mk)
                   if "sde_kcal_ctrl.o" not in mk:
                       mk += "\nmsm_drm-y += sde/sde_kcal_ctrl.o\n"
-                      open(msm_mk, "w").write(mk)
+                      write_file(msm_mk, mk)
 
-                  pcc_txt = open(pcc_c).read()
+                  pcc_txt = read_file(pcc_c)
                   fn_m = re.search(r"void\s+sde_hw_dspp_pcc_v4\s*\([^)]*\)\s*\{", pcc_txt)
                   if fn_m and "drm_msm_pcc" in pcc_txt[fn_m.start():fn_m.start()+1500] and "sde_kcal_ctrl.h" not in pcc_txt:
                       sub_txt = pcc_txt[fn_m.start():]
@@ -699,7 +718,7 @@ jobs:
                           ])
                           sub_txt_new = sub_txt.replace(payload_m.group(1), hook_code, 1)
                           pcc_txt = '#include "sde_kcal_ctrl.h"\n' + pcc_txt[:fn_m.start()] + sub_txt_new
-                          open(pcc_c, "w").write(pcc_txt)
+                          write_file(pcc_c, pcc_txt)
                           print("KCAL: AMOLED preset & SDE PCC driver injected into sde_hw_dspp_pcc_v4")
           EOF
 
@@ -824,7 +843,8 @@ jobs:
           python3 - << 'EOF'
           import re
 
-          ktxt = open("drivers/kernelsu/Kconfig").read()
+          with open("drivers/kernelsu/Kconfig", "r") as f:
+              ktxt = f.read()
           ksu_syms = re.findall(r"^\s*(?:menu)?config\s+(KSU[A-Z0-9_]*)", ktxt, re.M)
           deps = set()
           for m in re.finditer(r"^\s*depends on\s+(.+)$", ktxt, re.M):
@@ -832,7 +852,8 @@ jobs:
                   if not tok.startswith("KSU") and tok not in ("EXPERIMENTAL", "BROKEN"):
                       deps.add(tok)
 
-          cfg_lines = [l for l in open("out/.config").read().splitlines() if not l.startswith(("CONFIG_KSU", "# CONFIG_KSU"))]
+          with open("out/.config", "r") as f:
+              cfg_lines = [l for l in f.read().splitlines() if not l.startswith(("CONFIG_KSU", "# CONFIG_KSU"))]
           cfg_lines.append("CONFIG_KSU=y")
           for d in sorted(deps):
               cfg_lines.append(f"CONFIG_{d}=y")
@@ -843,7 +864,8 @@ jobs:
                   cfg_lines.append(f"CONFIG_{sym}=y")
               elif any(k in sym for k in ("KPROBE", "SYSCALL", "KPM")):
                   cfg_lines.append(f"# CONFIG_{sym} is not set")
-          open("out/.config", "w").write("\n".join(cfg_lines) + "\n")
+          with open("out/.config", "w") as f:
+              f.write("\n".join(cfg_lines) + "\n")
           EOF
 
           make O=out ARCH=arm64 olddefconfig
