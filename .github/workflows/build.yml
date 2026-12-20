@@ -60,7 +60,7 @@ jobs:
               with open(path, "w", encoding="utf-8") as f:
                   f.write(content)
 
-          # 0. Buat header compat include/linux/pgtable.h & include/uapi/linux/mount.h untuk Linux 4.14
+          # 0. Buat header compat Linux 4.14 (pgtable.h, uapi/linux/mount.h, vdso/datapage.h)
           pgt_h = "include/linux/pgtable.h"
           if not os.path.exists(pgt_h):
               write_file(
@@ -93,6 +93,20 @@ jobs:
                   "#endif\n"
               )
               print("Created include/uapi/linux/mount.h compat header for Linux 4.14")
+
+          vdso_dp_h = "include/vdso/datapage.h"
+          if not os.path.exists(vdso_dp_h):
+              os.makedirs("include/vdso", exist_ok=True)
+              asm_inc = "#include <asm/vdso_datapage.h>\n" if os.path.exists("arch/arm64/include/asm/vdso_datapage.h") else ""
+              write_file(
+                  vdso_dp_h,
+                  "#ifndef _VDSO_DATAPAGE_H\n"
+                  "#define _VDSO_DATAPAGE_H\n\n"
+                  "#include <linux/types.h>\n"
+                  f"{asm_inc}\n"
+                  "#endif\n"
+              )
+              print("Created include/vdso/datapage.h compat header for Linux 4.14")
 
           # 1. Pastikan drivers/Kconfig & drivers/Makefile terhubung ke drivers/kernelsu
           dk = "drivers/Kconfig"
@@ -292,6 +306,13 @@ jobs:
 
                           if ("put_task_struct" in src or "get_task_struct" in src) and "linux/sched/task.h" not in src:
                               extra_incs.append("#include <linux/sched/task.h>")
+
+                          if "pde_data(" in src and "#ifndef pde_data" not in src:
+                              extra_defs.append(
+                                  "#ifndef pde_data\n"
+                                  "#define pde_data(inode) PDE_DATA(inode)\n"
+                                  "#endif"
+                              )
 
                           if any(k in src for k in ("ksys_unshare", "ksys_mount", "ksys_umount")) and "_KSU_KSYS_MOUNT_DEFINED" not in src:
                               extra_defs.append(
