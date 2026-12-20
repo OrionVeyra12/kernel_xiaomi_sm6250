@@ -49,22 +49,23 @@ jobs:
             exit 1
           fi
 
-          # Buat header compat include/linux/pgtable.h untuk Linux < 5.8
-          if [ ! -f include/linux/pgtable.h ]; then
-            cat << 'EOF' > include/linux/pgtable.h
-          #ifndef _LINUX_PGTABLE_H
-          #define _LINUX_PGTABLE_H
-
-          #include <linux/mm.h>
-          #include <asm/pgtable.h>
-
-          #endif
-          EOF
-            echo "Created include/linux/pgtable.h compat header for Linux 4.14"
-          fi
-
           python3 - << 'EOF'
           import os, re
+
+          # 0. Buat header compat include/linux/pgtable.h untuk Linux < 5.8
+          pgt_h = "include/linux/pgtable.h"
+          if not os.path.exists(pgt_h):
+              open(pgt_h, "w").write(
+                  "#ifndef _LINUX_PGTABLE_H\n"
+                  "#define _LINUX_PGTABLE_H\n\n"
+                  "#include <linux/mm.h>\n"
+                  "#include <asm/pgtable.h>\n\n"
+                  "#ifndef __pte_to_phys\n"
+                  "#define __pte_to_phys(pte) ((phys_addr_t)pte_pfn(pte) << PAGE_SHIFT)\n"
+                  "#endif\n\n"
+                  "#endif\n"
+              )
+              print("Created include/linux/pgtable.h compat header for Linux 4.14")
 
           # 1. Pastikan drivers/Kconfig & drivers/Makefile terhubung ke drivers/kernelsu
           dk = "drivers/Kconfig"
@@ -100,7 +101,10 @@ jobs:
           # 3. Patch compat Linux 4.14 langsung di seluruh source/header SukiSU (resolve symlink)
           ksu_src = ""
           seen_files = set()
-          uaccess_syms = ("strncpy_from_user", "strnlen_user", "copy_from_user", "copy_to_user", "get_user", "put_user", "access_ok")
+          uaccess_syms = (
+              "strncpy_from_user", "strnlen_user", "copy_from_user", "copy_to_user",
+              "get_user", "put_user", "access_ok", "copy_to_kernel_nofault", "copy_from_kernel_nofault"
+          )
           for base_dir in ["KernelSU", "drivers/kernelsu"]:
               if not os.path.exists(base_dir):
                   continue
@@ -117,13 +121,46 @@ jobs:
                           if "#include <linux/pgtable.h>" in src:
                               src = src.replace("#include <linux/pgtable.h>", "#include <linux/mm.h>\n#include <asm/pgtable.h>")
 
+                          extra_incs = []
+                          extra_defs = []
+
                           if any(sym in src for sym in uaccess_syms) and "linux/uaccess.h" not in src:
+                              extra_incs.append("#include <linux/uaccess.h>")
+
+                          if "__flush_icache_range" in src and "asm/cacheflush.h" not in src:
+                              extra_incs.append("#include <asm/cacheflush.h>")
+
+                          if "__pte_to_phys" in src and "_KSU_PTE_TO_PHYS_DEFINED" not in src:
+                              extra_defs.append(
+                                  "#ifndef _KSU_PTE_TO_PHYS_DEFINED\n"
+                                  "#define _KSU_PTE_TO_PHYS_DEFINED\n"
+                                  "#ifndef __pte_to_phys\n"
+                                  "#define __pte_to_phys(pte) ((phys_addr_t)pte_pfn(pte) << PAGE_SHIFT)\n"
+                                  "#endif\n"
+                                  "#endif"
+                              )
+
+                          if ("copy_to_kernel_nofault" in src or "copy_from_kernel_nofault" in src) and "_KSU_NOFAULT_DEFINED" not in src:
+                              extra_defs.append(
+                                  "#ifndef _KSU_NOFAULT_DEFINED\n"
+                                  "#define _KSU_NOFAULT_DEFINED\n"
+                                  "#ifndef copy_to_kernel_nofault\n"
+                                  "#define copy_to_kernel_nofault(dst, src, size) probe_kernel_write((dst), (src), (size))\n"
+                                  "#endif\n"
+                                  "#ifndef copy_from_kernel_nofault\n"
+                                  "#define copy_from_kernel_nofault(dst, src, size) probe_kernel_read((dst), (src), (size))\n"
+                                  "#endif\n"
+                                  "#endif"
+                              )
+
+                          if extra_incs or extra_defs:
+                              inject_block = "\n".join(extra_incs + extra_defs)
                               inc_matches = list(re.finditer(r"^\s*#include\s+[<\"][^>\"]+[>\"]", src, re.M))
                               if inc_matches:
                                   last_inc = inc_matches[-1].end()
-                                  src = src[:last_inc] + "\n#include <linux/uaccess.h>" + src[last_inc:]
+                                  src = src[:last_inc] + "\n" + inject_block + "\n" + src[last_inc:]
                               else:
-                                  src = "#include <linux/uaccess.h>\n" + src
+                                  src = inject_block + "\n" + src
 
                           if "access_ok(" in src:
                               src = re.sub(r"\baccess_ok\s*\(\s*([^,()]+)\s*,\s*([^,()]+)\s*\)", r"access_ok(VERIFY_READ, \1, \2)", src)
