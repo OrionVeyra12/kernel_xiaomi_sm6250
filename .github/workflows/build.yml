@@ -98,6 +98,35 @@ jobs:
                   open(ksu_kc, "w").write(ktxt_new)
                   print(f"Set default Kconfig hook choice to {m_sym}")
 
+          def strip_c_functions(code, func_names):
+              pattern = re.compile(
+                  r"^[ \t]*static[^{;]*\b(?:" + "|".join(func_names) + r")\s*\(",
+                  re.M
+              )
+              while True:
+                  m = pattern.search(code)
+                  if not m:
+                      break
+                  brace_start = code.find("{", m.end())
+                  if brace_start == -1:
+                      break
+                  depth = 0
+                  pos = brace_start
+                  while pos < len(code):
+                      ch = code[pos]
+                      if ch == "{":
+                          depth += 1
+                      elif ch == "}":
+                          depth -= 1
+                          if depth == 0:
+                              break
+                      pos += 1
+                  end_pos = pos + 1
+                  if end_pos < len(code) and code[end_pos] == "\n":
+                      end_pos += 1
+                  code = code[:m.start()] + code[end_pos:]
+              return code
+
           # 3. Patch compat Linux 4.14 langsung di seluruh source/header SukiSU (resolve symlink)
           ksu_src = ""
           seen_files = set()
@@ -120,6 +149,19 @@ jobs:
 
                           if "#include <linux/pgtable.h>" in src:
                               src = src.replace("#include <linux/pgtable.h>", "#include <linux/mm.h>\n#include <asm/pgtable.h>")
+
+                          if fn == "file_wrapper.c":
+                              src = strip_c_functions(src, [
+                                  "ksu_wrapper_iopoll",
+                                  "ksu_wrapper_remap_file_range",
+                                  "ksu_wrapper_fadvise",
+                              ])
+                              src = re.sub(
+                                  r"^[ \t]*p->ops\.(?:iopoll|mmap_supported_flags|remap_file_range|fadvise)\s*=.*;\s*\n?",
+                                  "",
+                                  src,
+                                  flags=re.M
+                              )
 
                           extra_incs = []
                           extra_defs = []
@@ -163,6 +205,57 @@ jobs:
                                   "#endif"
                               )
 
+                          if "alloc_file_pseudo" in src and "_KSU_ALLOC_FILE_PSEUDO_DEFINED" not in src:
+                              extra_defs.append(
+                                  "#ifndef _KSU_ALLOC_FILE_PSEUDO_DEFINED\n"
+                                  "#define _KSU_ALLOC_FILE_PSEUDO_DEFINED\n"
+                                  "#include <linux/file.h>\n"
+                                  "#include <linux/dcache.h>\n"
+                                  "#include <linux/mount.h>\n"
+                                  "#include <linux/path.h>\n"
+                                  "static inline struct file *ksu_alloc_file_pseudo(struct inode *inode,\n"
+                                  "\t\tstruct vfsmount *mnt, const char *name, int flags,\n"
+                                  "\t\tconst struct file_operations *fops)\n"
+                                  "{\n"
+                                  "\tstatic const struct dentry_operations anon_ops = {\n"
+                                  "\t\t.d_dname = simple_dname,\n"
+                                  "\t};\n"
+                                  "\tstruct qstr this = QSTR_INIT(name, strlen(name));\n"
+                                  "\tstruct path path;\n"
+                                  "\tstruct file *file;\n"
+                                  "\tpath.dentry = d_alloc_pseudo(mnt->mnt_sb, &this);\n"
+                                  "\tif (!path.dentry)\n"
+                                  "\t\treturn ERR_PTR(-ENOMEM);\n"
+                                  "\tif (!mnt->mnt_sb->s_d_op)\n"
+                                  "\t\td_set_d_op(path.dentry, &anon_ops);\n"
+                                  "\tpath.mnt = mntget(mnt);\n"
+                                  "\td_instantiate(path.dentry, inode);\n"
+                                  "\tfile = alloc_file(&path, (__force fmode_t)((flags + 1) & O_ACCMODE), fops);\n"
+                                  "\tif (IS_ERR(file)) {\n"
+                                  "\t\tihold(inode);\n"
+                                  "\t\tpath_put(&path);\n"
+                                  "\t} else {\n"
+                                  "\t\tfile->f_flags = flags;\n"
+                                  "\t}\n"
+                                  "\treturn file;\n"
+                                  "}\n"
+                                  "#define alloc_file_pseudo ksu_alloc_file_pseudo\n"
+                                  "#endif"
+                              )
+
+                          if "TWA_RESUME" in src and "_KSU_TWA_DEFINED" not in src:
+                              extra_defs.append(
+                                  "#ifndef _KSU_TWA_DEFINED\n"
+                                  "#define _KSU_TWA_DEFINED\n"
+                                  "#ifndef TWA_RESUME\n"
+                                  "#define TWA_RESUME true\n"
+                                  "#endif\n"
+                                  "#ifndef TWA_NONE\n"
+                                  "#define TWA_NONE false\n"
+                                  "#endif\n"
+                                  "#endif"
+                              )
+
                           if extra_incs or extra_defs:
                               inject_block = "\n".join(extra_incs + extra_defs)
                               inc_matches = list(re.finditer(r"^\s*#include\s+[<\"][^>\"]+[>\"]", src, re.M))
@@ -174,6 +267,9 @@ jobs:
 
                           if "access_ok(" in src:
                               src = re.sub(r"\baccess_ok\s*\(\s*([^,()]+)\s*,\s*([^,()]+)\s*\)", r"access_ok(VERIFY_READ, \1, \2)", src)
+
+                          if "force_sig(" in src:
+                              src = re.sub(r"\bforce_sig\s*\(\s*([^,()]+)\s*\)", r"force_sig(\1, current)", src)
 
                           prefix = ""
                           if "syscall_fn_t" in src and "_KSU_SYSCALL_FN_T_DEFINED" not in src:
@@ -233,7 +329,7 @@ jobs:
 
           open_f = "fs/open.c"
           if os.path.exists(open_f):
-              txt = open(open_f).read()
+              txt = open_f.read()
               if "ksu_handle_faccessat" not in txt:
                   decl = "\n#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif\n\n"
                   call = "\n#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif\n"
