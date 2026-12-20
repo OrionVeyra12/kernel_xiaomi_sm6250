@@ -83,33 +83,27 @@ jobs:
                   open(ksu_kc, "w").write(ktxt_new)
                   print(f"Set default Kconfig hook choice to {m_sym}")
 
-          # 3. Tambahkan typedef syscall_fn_t untuk Linux < 4.17 di syscall_hook.h
-          sh_h = "drivers/kernelsu/hook/syscall_hook.h"
-          if os.path.exists(sh_h):
-              sht = open(sh_h).read()
-              if "syscall_fn_t" in sht and "typedef long (*syscall_fn_t)" not in sht:
-                  compat_hdr = (
-                      "#include <linux/version.h>\n"
-                      "#include <linux/ptrace.h>\n"
-                      "#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 17, 0)\n"
-                      "typedef long (*syscall_fn_t)(const struct pt_regs *regs);\n"
-                      "#endif\n\n"
-                  )
-                  open(sh_h, "w").write(compat_hdr + sht)
-                  print("Patched syscall_fn_t compatibility in drivers/kernelsu/hook/syscall_hook.h")
-
-          # 4. Guard MODULE_IMPORT_NS agar kompatibel dengan Linux 4.14
+          # 3. Definisikan langsung syscall_fn_t & guard MODULE_IMPORT_NS di seluruh file drivers/kernelsu
           ksu_src = ""
           for root, _, files in os.walk("drivers/kernelsu"):
               for fn in files:
                   if fn.endswith((".c", ".h")):
                       fp = os.path.join(root, fn)
                       src = open(fp, errors="ignore").read()
+                      prefix = ""
+                      if "syscall_fn_t" in src and "typedef long (*syscall_fn_t)" not in src:
+                          prefix += "#include <linux/ptrace.h>\ntypedef long (*syscall_fn_t)(const struct pt_regs *regs);\n"
                       if "MODULE_IMPORT_NS" in src and "#ifndef MODULE_IMPORT_NS" not in src:
-                          src = "#ifndef MODULE_IMPORT_NS\n#define MODULE_IMPORT_NS(ns)\n#endif\n" + src
+                          prefix += "#ifndef MODULE_IMPORT_NS\n#define MODULE_IMPORT_NS(ns)\n#endif\n"
+                      if prefix:
+                          src = prefix + src
                           open(fp, "w").write(src)
-                          print(f"Guarded MODULE_IMPORT_NS in {fp}")
+                          print(f"Applied Linux 4.14 compat headers in {fp}")
                       ksu_src += src + "\n"
+
+          if os.path.exists("drivers/kernelsu/hook/syscall_hook.h"):
+              print("=== Top 15 lines of drivers/kernelsu/hook/syscall_hook.h ===")
+              print("\n".join(open("drivers/kernelsu/hook/syscall_hook.h").read().splitlines()[:15]))
 
           has_execveat_flag = "ksu_execveat_hook" in ksu_src
           has_execveat_sucompat = "ksu_handle_execveat_sucompat" in ksu_src
@@ -117,7 +111,7 @@ jobs:
           has_input_flag = "ksu_input_hook" in ksu_src
           has_setresuid = "ksu_handle_setresuid" in ksu_src
 
-          # 5. Suntikkan Manual Hook ke fs/*, drivers/input/input.c, dan kernel/sys.c
+          # 4. Suntikkan Manual Hook ke fs/*, drivers/input/input.c, dan kernel/sys.c
           exec_f = "fs/exec.c"
           if os.path.exists(exec_f):
               txt = open(exec_f).read()
