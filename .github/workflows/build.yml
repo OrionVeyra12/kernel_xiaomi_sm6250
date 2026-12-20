@@ -52,11 +52,38 @@ jobs:
           python3 - << 'EOF'
           import os, re
 
+          # Pastikan drivers/Kconfig & drivers/Makefile terhubung ke drivers/kernelsu
+          dk = "drivers/Kconfig"
+          if os.path.exists(dk):
+              dkt = open(dk).read()
+              if "drivers/kernelsu/Kconfig" not in dkt:
+                  if "\nendmenu" in dkt:
+                      dkt = dkt.replace("\nendmenu", '\nsource "drivers/kernelsu/Kconfig"\nendmenu', 1)
+                  else:
+                      dkt += '\nsource "drivers/kernelsu/Kconfig"\n'
+                  open(dk, "w").write(dkt)
+                  print("Linked drivers/kernelsu/Kconfig into drivers/Kconfig")
+
+          dm = "drivers/Makefile"
+          if os.path.exists(dm):
+              dmt = open(dm).read()
+              if "kernelsu" not in dmt:
+                  dmt += "\nobj-$(CONFIG_KSU) += kernelsu/\n"
+                  open(dm, "w").write(dmt)
+                  print("Linked kernelsu into drivers/Makefile")
+
+          # Guard MODULE_IMPORT_NS agar kompatibel dengan Linux 4.14
           ksu_src = ""
           for root, _, files in os.walk("drivers/kernelsu"):
               for fn in files:
                   if fn.endswith((".c", ".h")):
-                      ksu_src += open(os.path.join(root, fn), errors="ignore").read() + "\n"
+                      fp = os.path.join(root, fn)
+                      src = open(fp, errors="ignore").read()
+                      if "MODULE_IMPORT_NS" in src and "#ifndef MODULE_IMPORT_NS" not in src:
+                          src = "#ifndef MODULE_IMPORT_NS\n#define MODULE_IMPORT_NS(ns)\n#endif\n" + src
+                          open(fp, "w").write(src)
+                          print(f"Guarded MODULE_IMPORT_NS in {fp}")
+                      ksu_src += src + "\n"
 
           has_execveat_flag = "ksu_execveat_hook" in ksu_src
           has_execveat_sucompat = "ksu_handle_execveat_sucompat" in ksu_src
@@ -183,7 +210,7 @@ jobs:
                           open(inp_f, "w").write(txt)
                           print("SukiSU Hook: injected into drivers/input/input.c")
 
-          # 6. kernel/sys.c -> setresuid (jika digunakan versi SukiSU-Ultra terbaru)
+          # 6. kernel/sys.c -> setresuid
           sys_f = "kernel/sys.c"
           if has_setresuid and os.path.exists(sys_f):
               txt = open(sys_f).read()
@@ -498,11 +525,9 @@ jobs:
           make O=out ARCH=arm64 $DEFCONFIG
 
           ./scripts/config --file out/.config \
-            -e KSU \
-            -e KSU_MANUAL_HOOK \
-            -d KSU_KPROBES_HOOK \
-            -d KPM \
             -e OVERLAY_FS \
+            -e KALLSYMS \
+            -e KALLSYMS_ALL \
             -d LOCALVERSION_AUTO \
             --set-str LOCALVERSION "-${KERNEL_NAME}" \
             -d LTO_NONE \
@@ -552,14 +577,6 @@ jobs:
             -e COMPACTION \
             -e PSI
 
-          for cfg in $(grep -rhE "config KSU_.*MANUAL" drivers/kernelsu/Kconfig* 2>/dev/null | awk '{print $2}'); do
-            ./scripts/config --file out/.config -e "$cfg"
-          done
-
-          for cfg in $(grep -rhE "config KSU_.*KPROBE" drivers/kernelsu/Kconfig* 2>/dev/null | awk '{print $2}'); do
-            ./scripts/config --file out/.config -d "$cfg"
-          done
-
           if [ -f arch/arm64/kernel/vdso32/Makefile ] && grep -q "config COMPAT_VDSO" arch/arm64/Kconfig 2>/dev/null; then
             ./scripts/config --file out/.config -e COMPAT_VDSO
           fi
@@ -603,10 +620,42 @@ jobs:
             ./scripts/config --file out/.config -e "$cfg"
           done
 
+          # Aktifkan CONFIG_KSU beserta seluruh dependensi & opsi manual hook dari drivers/kernelsu/Kconfig
+          python3 - << 'EOF'
+          import re
+
+          ktxt = open("drivers/kernelsu/Kconfig").read()
+          print("=== Isi drivers/kernelsu/Kconfig ===")
+          print(ktxt)
+
+          ksu_syms = re.findall(r"^\s*(?:menu)?config\s+(KSU[A-Z0-9_]*)", ktxt, re.M)
+          deps = set()
+          for m in re.finditer(r"^\s*depends on\s+(.+)$", ktxt, re.M):
+              for tok in re.findall(r"\b[A-Z][A-Z0-9_]{2,}\b", m.group(1)):
+                  if not tok.startswith("KSU") and tok not in ("EXPERIMENTAL", "BROKEN"):
+                      deps.add(tok)
+
+          print("Simbol KSU:", ksu_syms)
+          print("Dependensi eksternal KSU:", sorted(deps))
+
+          cfg_lines = [l for l in open("out/.config").read().splitlines() if not l.startswith(("CONFIG_KSU", "# CONFIG_KSU"))]
+          cfg_lines.append("CONFIG_KSU=y")
+          for d in sorted(deps):
+              cfg_lines.append(f"CONFIG_{d}=y")
+          for sym in ksu_syms:
+              if sym == "KSU":
+                  continue
+              if any(k in sym for k in ("MANUAL", "HOOK")) and "KPROBE" not in sym and "SYSCALL" not in sym:
+                  cfg_lines.append(f"CONFIG_{sym}=y")
+              elif any(k in sym for k in ("KPROBE", "SYSCALL", "KPM")):
+                  cfg_lines.append(f"# CONFIG_{sym} is not set")
+          open("out/.config", "w").write("\n".join(cfg_lines) + "\n")
+          EOF
+
           make O=out ARCH=arm64 olddefconfig
 
           echo "=== Verifikasi Konfigurasi SukiSU Nova ==="
-          grep -E "^CONFIG_(KSU|KSU_MANUAL_HOOK|KSU_KPROBES_HOOK|OVERLAY_FS)" out/.config || true
+          grep -E "^CONFIG_(KSU|OVERLAY_FS)" out/.config || true
           grep -q "^CONFIG_KSU=y" out/.config || { echo "Error: CONFIG_KSU tidak aktif!"; exit 1; }
 
           if grep -q "^CONFIG_MQ_IOSCHED_KYBER=y" out/.config; then
