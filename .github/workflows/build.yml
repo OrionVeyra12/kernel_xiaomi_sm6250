@@ -136,6 +136,41 @@ jobs:
                   code = code[:m.start()] + code[end_pos:]
               return code
 
+          def stub_cache_functions(code):
+              pattern = re.compile(
+                  r"^[ \t]*(?:[a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\([^;{}]*\)\s*\{",
+                  re.M
+              )
+              pos_search = 0
+              while True:
+                  m = pattern.search(code, pos_search)
+                  if not m:
+                      break
+                  brace_start = m.end() - 1
+                  depth = 0
+                  pos = brace_start
+                  while pos < len(code):
+                      ch = code[pos]
+                      if ch == "{":
+                          depth += 1
+                      elif ch == "}":
+                          depth -= 1
+                          if depth == 0:
+                              break
+                      pos += 1
+                  body = code[brace_start:pos + 1]
+                  if "->cache" in body:
+                      sig = code[m.start():brace_start]
+                      ret_stmt = "return;" if re.search(r"\bvoid\b", sig.split("(")[0]) else "return 0;"
+                      replacement = f"{{\n\t{ret_stmt}\n}}"
+                      code = code[:brace_start] + replacement + code[pos + 1:]
+                      pos_search = brace_start + len(replacement)
+                  else:
+                      pos_search = pos + 1
+              return code
+
+          has_seccomp_bitmap_cache = os.path.exists("kernel/seccomp.c") and ("action_cache" in read_file("kernel/seccomp.c"))
+
           # 3. Patch compat Linux 4.14 langsung di seluruh source/header SukiSU (resolve symlink)
           ksu_src = ""
           seen_files = set()
@@ -171,11 +206,51 @@ jobs:
                                   src
                               )
 
+                          if fn == "seccomp_cache.c" and not has_seccomp_bitmap_cache:
+                              src = stub_cache_functions(src)
+
                           extra_incs = []
                           extra_defs = []
 
                           if any(sym in src for sym in uaccess_syms) and "linux/uaccess.h" not in src:
                               extra_incs.append("#include <linux/uaccess.h>")
+
+                          if "SECCOMP_ARCH_NATIVE" in src and "_KSU_SECCOMP_ARCH_DEFINED" not in src:
+                              extra_defs.append(
+                                  "#ifndef _KSU_SECCOMP_ARCH_DEFINED\n"
+                                  "#define _KSU_SECCOMP_ARCH_DEFINED\n"
+                                  "#include <asm/unistd.h>\n"
+                                  "#include <uapi/linux/audit.h>\n"
+                                  "#ifndef SECCOMP_ARCH_NATIVE\n"
+                                  "#define SECCOMP_ARCH_NATIVE AUDIT_ARCH_AARCH64\n"
+                                  "#endif\n"
+                                  "#ifndef SECCOMP_ARCH_NATIVE_NR\n"
+                                  "#ifdef NR_syscalls\n"
+                                  "#define SECCOMP_ARCH_NATIVE_NR NR_syscalls\n"
+                                  "#else\n"
+                                  "#define SECCOMP_ARCH_NATIVE_NR 512\n"
+                                  "#endif\n"
+                                  "#endif\n"
+                                  "#ifndef SECCOMP_ARCH_NATIVE_NAME\n"
+                                  "#define SECCOMP_ARCH_NATIVE_NAME \"aarch64\"\n"
+                                  "#endif\n"
+                                  "#ifdef CONFIG_COMPAT\n"
+                                  "#ifndef SECCOMP_ARCH_COMPAT\n"
+                                  "#define SECCOMP_ARCH_COMPAT AUDIT_ARCH_ARM\n"
+                                  "#endif\n"
+                                  "#ifndef SECCOMP_ARCH_COMPAT_NR\n"
+                                  "#ifdef __NR_compat_syscalls\n"
+                                  "#define SECCOMP_ARCH_COMPAT_NR __NR_compat_syscalls\n"
+                                  "#else\n"
+                                  "#define SECCOMP_ARCH_COMPAT_NR 512\n"
+                                  "#endif\n"
+                                  "#endif\n"
+                                  "#ifndef SECCOMP_ARCH_COMPAT_NAME\n"
+                                  "#define SECCOMP_ARCH_COMPAT_NAME \"arm\"\n"
+                                  "#endif\n"
+                                  "#endif\n"
+                                  "#endif"
+                              )
 
                           if "__flush_icache_range" in src:
                               if "asm/cacheflush.h" not in src:
@@ -297,11 +372,6 @@ jobs:
                               write_file(fp, src)
                               print(f"Patched Linux 4.14 compat in {fp}")
                           ksu_src += src + "\n"
-
-          fw_real = os.path.realpath("drivers/kernelsu/infra/file_wrapper.c")
-          if os.path.exists(fw_real):
-              fw_left = [l.strip() for l in read_file(fw_real).splitlines() if any(k in l for k in ("fadvise", "iopoll", "remap_file_range", "mmap_supported_flags"))]
-              print("Remaining 4.15+ ops in file_wrapper.c:", fw_left)
 
           has_execveat_flag = "ksu_execveat_hook" in ksu_src
           has_execveat_sucompat = "ksu_handle_execveat_sucompat" in ksu_src
