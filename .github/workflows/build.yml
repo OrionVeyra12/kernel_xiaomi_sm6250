@@ -166,10 +166,9 @@ jobs:
                                   "ksu_wrapper_fadvise",
                               ])
                               src = re.sub(
-                                  r"^[ \t]*p->ops\.(?:iopoll|mmap_supported_flags|remap_file_range|fadvise)\b[^;]*;\s*\n?",
+                                  r"\bp->ops\.(?:iopoll|mmap_supported_flags|remap_file_range|fadvise)\b[^;]*;",
                                   "",
-                                  src,
-                                  flags=re.M
+                                  src
                               )
 
                           extra_incs = []
