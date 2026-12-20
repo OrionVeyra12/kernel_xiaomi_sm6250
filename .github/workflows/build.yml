@@ -34,7 +34,7 @@ jobs:
           clang --version | head -n 2
           ld.lld --version | head -n 1
 
-      - name: Setup SukiSU Nova (Kprobes, No KPM)
+      - name: Setup SukiSU Nova & Inject Manual Hooks (Linux 4.14)
         run: |
           git config --global http.version HTTP/1.1
           git config --global http.postBuffer 524288000
@@ -48,7 +48,159 @@ jobs:
             echo "Error: drivers/kernelsu/Kconfig tidak ditemukan setelah setup.sh!"
             exit 1
           fi
-          echo "=== SukiSU Nova berhasil terpasang di drivers/kernelsu ==="
+
+          python3 - << 'EOF'
+          import os, re
+
+          ksu_src = ""
+          for root, _, files in os.walk("drivers/kernelsu"):
+              for fn in files:
+                  if fn.endswith((".c", ".h")):
+                      ksu_src += open(os.path.join(root, fn), errors="ignore").read() + "\n"
+
+          has_execveat_flag = "ksu_execveat_hook" in ksu_src
+          has_execveat_sucompat = "ksu_handle_execveat_sucompat" in ksu_src
+          has_vfs_read_flag = "ksu_vfs_read_hook" in ksu_src
+          has_input_flag = "ksu_input_hook" in ksu_src
+          has_setresuid = "ksu_handle_setresuid" in ksu_src
+
+          # 1. fs/exec.c -> do_execveat_common
+          exec_f = "fs/exec.c"
+          if os.path.exists(exec_f):
+              txt = open(exec_f).read()
+              if "ksu_handle_execveat" not in txt:
+                  decl = "\n#ifdef CONFIG_KSU\n"
+                  if has_execveat_flag:
+                      decl += "extern bool ksu_execveat_hook __read_mostly;\n"
+                  decl += "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n"
+                  if has_execveat_sucompat:
+                      decl += "extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n"
+                  decl += "#endif\n\n"
+
+                  call = "\n#ifdef CONFIG_KSU\n"
+                  if has_execveat_flag and has_execveat_sucompat:
+                      call += "\tif (unlikely(ksu_execveat_hook))\n\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n\telse\n\t\tksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);\n"
+                  else:
+                      call += "\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n"
+                  call += "#endif\n"
+
+                  m_fn = re.search(r"(static\s+int\s+do_execveat_common\s*\([^)]*\)\s*\{)", txt)
+                  if m_fn:
+                      idx = m_fn.start()
+                      sub = txt[idx:]
+                      m_err = re.search(r"(if\s*\(\s*IS_ERR\s*\(\s*filename\s*\)\s*\)\s*return\s+PTR_ERR\s*\(\s*filename\s*\)\s*;)", sub)
+                      if m_err:
+                          sub = sub.replace(m_err.group(1), m_err.group(1) + call, 1)
+                          txt = txt[:idx] + decl + sub
+                          open(exec_f, "w").write(txt)
+                          print("SukiSU Hook: injected into fs/exec.c")
+
+          # 2. fs/open.c -> faccessat / do_faccessat
+          open_f = "fs/open.c"
+          if os.path.exists(open_f):
+              txt = open(open_f).read()
+              if "ksu_handle_faccessat" not in txt:
+                  decl = "\n#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif\n\n"
+                  call = "\n#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif\n"
+                  m_fn = re.search(r"((?:SYSCALL_DEFINE3\s*\(\s*faccessat\b[^)]*\)|long\s+do_faccessat\s*\([^)]*\))\s*\{)", txt)
+                  if m_fn:
+                      idx = m_fn.start()
+                      sub = txt[idx:]
+                      m_chk = re.search(r"(\n\s*if\s*\(\s*mode\s*&\s*~S_IRWXO\s*\))", sub)
+                      if m_chk:
+                          sub = sub.replace(m_chk.group(1), call + m_chk.group(1), 1)
+                          txt = txt[:idx] + decl + sub
+                          open(open_f, "w").write(txt)
+                          print("SukiSU Hook: injected into fs/open.c")
+
+          # 3. fs/read_write.c -> vfs_read
+          rw_f = "fs/read_write.c"
+          if os.path.exists(rw_f):
+              txt = open(rw_f).read()
+              if "ksu_handle_vfs_read" not in txt:
+                  decl = "\n#ifdef CONFIG_KSU\n"
+                  if has_vfs_read_flag:
+                      decl += "extern bool ksu_vfs_read_hook __read_mostly;\n"
+                  decl += "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);\n#endif\n\n"
+                  call = "\n#ifdef CONFIG_KSU\n"
+                  if has_vfs_read_flag:
+                      call += "\tif (unlikely(ksu_vfs_read_hook))\n\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n"
+                  else:
+                      call += "\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n"
+                  call += "#endif\n"
+                  m_fn = re.search(r"(ssize_t\s+vfs_read\s*\([^)]*\)\s*\{)", txt)
+                  if m_fn:
+                      idx = m_fn.start()
+                      sub = txt[idx:]
+                      m_chk = re.search(r"(\n\s*if\s*\(\s*!\s*\(\s*file->f_mode\s*&\s*FMODE_READ\s*\)\s*\))", sub)
+                      if m_chk:
+                          sub = sub.replace(m_chk.group(1), call + m_chk.group(1), 1)
+                          txt = txt[:idx] + decl + sub
+                          open(rw_f, "w").write(txt)
+                          print("SukiSU Hook: injected into fs/read_write.c")
+
+          # 4. fs/stat.c -> vfs_statx
+          stat_f = "fs/stat.c"
+          if os.path.exists(stat_f):
+              txt = open(stat_f).read()
+              if "ksu_handle_stat" not in txt:
+                  decl = "\n#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif\n\n"
+                  call = "\n#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flags);\n#endif\n"
+                  m_fn = re.search(r"(int\s+vfs_statx\s*\([^)]*\)\s*\{)", txt)
+                  if m_fn:
+                      idx = m_fn.start()
+                      sub = txt[idx:]
+                      m_chk = re.search(r"(\n\s*if\s*\(\s*\(\s*flags\s*&\s*~\()", sub)
+                      if m_chk:
+                          sub = sub.replace(m_chk.group(1), call + m_chk.group(1), 1)
+                          txt = txt[:idx] + decl + sub
+                          open(stat_f, "w").write(txt)
+                          print("SukiSU Hook: injected into fs/stat.c")
+
+          # 5. drivers/input/input.c -> input_event
+          inp_f = "drivers/input/input.c"
+          if os.path.exists(inp_f):
+              txt = open(inp_f).read()
+              if "ksu_handle_input_handle_event" not in txt:
+                  decl = "\n#ifdef CONFIG_KSU\n"
+                  if has_input_flag:
+                      decl += "extern bool ksu_input_hook __read_mostly;\n"
+                  decl += "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n#endif\n\n"
+                  call = "\n#ifdef CONFIG_KSU\n"
+                  if has_input_flag:
+                      call += "\tif (unlikely(ksu_input_hook))\n\t\tksu_handle_input_handle_event(&type, &code, &value);\n"
+                  else:
+                      call += "\tksu_handle_input_handle_event(&type, &code, &value);\n"
+                  call += "#endif\n"
+                  m_fn = re.search(r"(void\s+input_event\s*\([^)]*\)\s*\{)", txt)
+                  if m_fn:
+                      idx = m_fn.start()
+                      sub = txt[idx:]
+                      m_chk = re.search(r"(\n\s*if\s*\(\s*is_event_supported\s*\()", sub)
+                      if m_chk:
+                          sub = sub.replace(m_chk.group(1), call + m_chk.group(1), 1)
+                          txt = txt[:idx] + decl + sub
+                          open(inp_f, "w").write(txt)
+                          print("SukiSU Hook: injected into drivers/input/input.c")
+
+          # 6. kernel/sys.c -> setresuid (jika digunakan versi SukiSU-Ultra terbaru)
+          sys_f = "kernel/sys.c"
+          if has_setresuid and os.path.exists(sys_f):
+              txt = open(sys_f).read()
+              if "ksu_handle_setresuid" not in txt:
+                  decl = "\n#ifdef CONFIG_KSU\nextern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);\n#endif\n\n"
+                  call = "\n#ifdef CONFIG_KSU\n\tksu_handle_setresuid(ruid, euid, suid);\n#endif\n"
+                  m_fn = re.search(r"(SYSCALL_DEFINE3\s*\(\s*setresuid\b[^)]*\)\s*\{)", txt)
+                  if m_fn:
+                      idx = m_fn.start()
+                      sub = txt[idx:]
+                      m_chk = re.search(r"(\n\s*old\s*=\s*current_cred\s*\(\s*\)\s*;)", sub)
+                      if m_chk:
+                          sub = sub.replace(m_chk.group(1), call + m_chk.group(1), 1)
+                          txt = txt[:idx] + decl + sub
+                          open(sys_f, "w").write(txt)
+                          print("SukiSU Hook: injected into kernel/sys.c (setresuid)")
+          EOF
 
       - name: Patch Makefile.build & lib-ksyms for ThinLTO
         run: |
@@ -346,13 +498,9 @@ jobs:
           make O=out ARCH=arm64 $DEFCONFIG
 
           ./scripts/config --file out/.config \
-            -e KALLSYMS \
-            -e KALLSYMS_ALL \
-            -e KPROBES \
-            -e KRETPROBES \
             -e KSU \
-            -e KSU_KPROBES_HOOK \
-            -d KSU_MANUAL_HOOK \
+            -e KSU_MANUAL_HOOK \
+            -d KSU_KPROBES_HOOK \
             -d KPM \
             -e OVERLAY_FS \
             -d LOCALVERSION_AUTO \
@@ -404,8 +552,12 @@ jobs:
             -e COMPACTION \
             -e PSI
 
-          for cfg in $(grep -rhE "config KSU_.*KPROBE" drivers/kernelsu/Kconfig* 2>/dev/null | awk '{print $2}'); do
+          for cfg in $(grep -rhE "config KSU_.*MANUAL" drivers/kernelsu/Kconfig* 2>/dev/null | awk '{print $2}'); do
             ./scripts/config --file out/.config -e "$cfg"
+          done
+
+          for cfg in $(grep -rhE "config KSU_.*KPROBE" drivers/kernelsu/Kconfig* 2>/dev/null | awk '{print $2}'); do
+            ./scripts/config --file out/.config -d "$cfg"
           done
 
           if [ -f arch/arm64/kernel/vdso32/Makefile ] && grep -q "config COMPAT_VDSO" arch/arm64/Kconfig 2>/dev/null; then
@@ -454,9 +606,8 @@ jobs:
           make O=out ARCH=arm64 olddefconfig
 
           echo "=== Verifikasi Konfigurasi SukiSU Nova ==="
-          grep -E "^CONFIG_(KSU|KPROBES|KRETPROBES|OVERLAY_FS)" out/.config || true
+          grep -E "^CONFIG_(KSU|KSU_MANUAL_HOOK|KSU_KPROBES_HOOK|OVERLAY_FS)" out/.config || true
           grep -q "^CONFIG_KSU=y" out/.config || { echo "Error: CONFIG_KSU tidak aktif!"; exit 1; }
-          grep -q "^CONFIG_KPROBES=y" out/.config || { echo "Error: CONFIG_KPROBES tidak aktif!"; exit 1; }
 
           if grep -q "^CONFIG_MQ_IOSCHED_KYBER=y" out/.config; then
             python3 -c 'p="block/elevator.c"; t=open(p).read(); open(p,"w").write(t.replace("\"mq-deadline\"","\"kyber\"",1))'
@@ -550,12 +701,12 @@ jobs:
             echo "| **Kernel Release** | \`$KVER\` |"
             echo "| **Build Identity** | \`${BUILD_USER}@${BUILD_HOST}\` |"
             echo "| **Compiler** | Ubuntu Clang 12 + ThinLTO |"
-            echo "| **Root** | SukiSU Nova (Kprobes, No KPM) + OverlayFS |"
+            echo "| **Root** | SukiSU Nova (Manual Hook, No KPM) + OverlayFS |"
             echo "| **MD5** | \`$MD5_HASH\` |"
           } >> $GITHUB_STEP_SUMMARY
 
           if [ -n "$BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
-            CAPTION="🚀 <b>${KERNEL_NAME} Build Succeeded!</b>%0A🐧 <b>Kernel:</b> <code>${KVER}</code>%0A📱 <b>Device:</b> miatoll (sm6250)%0A🛠 <b>Compiler:</b> Ubuntu Clang 12 (ThinLTO)%0A🔑 <b>Root:</b> SukiSU Nova (Kprobes, No KPM)%0A📦 <b>Size:</b> ${ZIP_SIZE}%0A🔐 <b>MD5:</b> <code>${MD5_HASH}</code>"
+            CAPTION="🚀 <b>${KERNEL_NAME} Build Succeeded!</b>%0A🐧 <b>Kernel:</b> <code>${KVER}</code>%0A📱 <b>Device:</b> miatoll (sm6250)%0A🛠 <b>Compiler:</b> Ubuntu Clang 12 (ThinLTO)%0A🔑 <b>Root:</b> SukiSU Nova (Manual Hook, No KPM)%0A📦 <b>Size:</b> ${ZIP_SIZE}%0A🔐 <b>MD5:</b> <code>${MD5_HASH}</code>"
             curl -fsSL -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" \
               -F chat_id="${CHAT_ID}" \
               -F document=@"${ZIP_NAME}" \
