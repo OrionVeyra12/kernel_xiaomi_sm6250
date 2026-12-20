@@ -52,7 +52,7 @@ jobs:
           python3 - << 'EOF'
           import os, re
 
-          # Pastikan drivers/Kconfig & drivers/Makefile terhubung ke drivers/kernelsu
+          # 1. Pastikan drivers/Kconfig & drivers/Makefile terhubung ke drivers/kernelsu
           dk = "drivers/Kconfig"
           if os.path.exists(dk):
               dkt = open(dk).read()
@@ -72,7 +72,33 @@ jobs:
                   open(dm, "w").write(dmt)
                   print("Linked kernelsu into drivers/Makefile")
 
-          # Guard MODULE_IMPORT_NS agar kompatibel dengan Linux 4.14
+          # 2. Paksa default choice di drivers/kernelsu/Kconfig ke Manual Hook jika memakai choice
+          ksu_kc = "drivers/kernelsu/Kconfig"
+          ktxt = open(ksu_kc).read()
+          manual_syms = re.findall(r"^\s*config\s+(KSU_[A-Z0-9_]*MANUAL[A-Z0-9_]*)", ktxt, re.M)
+          if manual_syms and "choice" in ktxt:
+              m_sym = manual_syms[0]
+              ktxt_new = re.sub(r"(^\s*default\s+)KSU_[A-Z0-9_]*(?:HOOK|KPROBE|SYSCALL)[A-Z0-9_]*", rf"\g<1>{m_sym}", ktxt, flags=re.M)
+              if ktxt != ktxt_new:
+                  open(ksu_kc, "w").write(ktxt_new)
+                  print(f"Set default Kconfig hook choice to {m_sym}")
+
+          # 3. Tambahkan typedef syscall_fn_t untuk Linux < 4.17 di syscall_hook.h
+          sh_h = "drivers/kernelsu/hook/syscall_hook.h"
+          if os.path.exists(sh_h):
+              sht = open(sh_h).read()
+              if "syscall_fn_t" in sht and "typedef long (*syscall_fn_t)" not in sht:
+                  compat_hdr = (
+                      "#include <linux/version.h>\n"
+                      "#include <linux/ptrace.h>\n"
+                      "#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 17, 0)\n"
+                      "typedef long (*syscall_fn_t)(const struct pt_regs *regs);\n"
+                      "#endif\n\n"
+                  )
+                  open(sh_h, "w").write(compat_hdr + sht)
+                  print("Patched syscall_fn_t compatibility in drivers/kernelsu/hook/syscall_hook.h")
+
+          # 4. Guard MODULE_IMPORT_NS agar kompatibel dengan Linux 4.14
           ksu_src = ""
           for root, _, files in os.walk("drivers/kernelsu"):
               for fn in files:
@@ -91,7 +117,7 @@ jobs:
           has_input_flag = "ksu_input_hook" in ksu_src
           has_setresuid = "ksu_handle_setresuid" in ksu_src
 
-          # 1. fs/exec.c -> do_execveat_common
+          # 5. Suntikkan Manual Hook ke fs/*, drivers/input/input.c, dan kernel/sys.c
           exec_f = "fs/exec.c"
           if os.path.exists(exec_f):
               txt = open(exec_f).read()
@@ -122,7 +148,6 @@ jobs:
                           open(exec_f, "w").write(txt)
                           print("SukiSU Hook: injected into fs/exec.c")
 
-          # 2. fs/open.c -> faccessat / do_faccessat
           open_f = "fs/open.c"
           if os.path.exists(open_f):
               txt = open(open_f).read()
@@ -140,7 +165,6 @@ jobs:
                           open(open_f, "w").write(txt)
                           print("SukiSU Hook: injected into fs/open.c")
 
-          # 3. fs/read_write.c -> vfs_read
           rw_f = "fs/read_write.c"
           if os.path.exists(rw_f):
               txt = open(rw_f).read()
@@ -166,7 +190,6 @@ jobs:
                           open(rw_f, "w").write(txt)
                           print("SukiSU Hook: injected into fs/read_write.c")
 
-          # 4. fs/stat.c -> vfs_statx
           stat_f = "fs/stat.c"
           if os.path.exists(stat_f):
               txt = open(stat_f).read()
@@ -184,7 +207,6 @@ jobs:
                           open(stat_f, "w").write(txt)
                           print("SukiSU Hook: injected into fs/stat.c")
 
-          # 5. drivers/input/input.c -> input_event
           inp_f = "drivers/input/input.c"
           if os.path.exists(inp_f):
               txt = open(inp_f).read()
@@ -210,7 +232,6 @@ jobs:
                           open(inp_f, "w").write(txt)
                           print("SukiSU Hook: injected into drivers/input/input.c")
 
-          # 6. kernel/sys.c -> setresuid
           sys_f = "kernel/sys.c"
           if has_setresuid and os.path.exists(sys_f):
               txt = open(sys_f).read()
@@ -620,23 +641,17 @@ jobs:
             ./scripts/config --file out/.config -e "$cfg"
           done
 
-          # Aktifkan CONFIG_KSU beserta seluruh dependensi & opsi manual hook dari drivers/kernelsu/Kconfig
+          # Aktifkan CONFIG_KSU dan paksa Manual Hook aktif setelah olddefconfig
           python3 - << 'EOF'
           import re
 
           ktxt = open("drivers/kernelsu/Kconfig").read()
-          print("=== Isi drivers/kernelsu/Kconfig ===")
-          print(ktxt)
-
           ksu_syms = re.findall(r"^\s*(?:menu)?config\s+(KSU[A-Z0-9_]*)", ktxt, re.M)
           deps = set()
           for m in re.finditer(r"^\s*depends on\s+(.+)$", ktxt, re.M):
               for tok in re.findall(r"\b[A-Z][A-Z0-9_]{2,}\b", m.group(1)):
                   if not tok.startswith("KSU") and tok not in ("EXPERIMENTAL", "BROKEN"):
                       deps.add(tok)
-
-          print("Simbol KSU:", ksu_syms)
-          print("Dependensi eksternal KSU:", sorted(deps))
 
           cfg_lines = [l for l in open("out/.config").read().splitlines() if not l.startswith(("CONFIG_KSU", "# CONFIG_KSU"))]
           cfg_lines.append("CONFIG_KSU=y")
@@ -645,7 +660,7 @@ jobs:
           for sym in ksu_syms:
               if sym == "KSU":
                   continue
-              if any(k in sym for k in ("MANUAL", "HOOK")) and "KPROBE" not in sym and "SYSCALL" not in sym:
+              if "MANUAL" in sym:
                   cfg_lines.append(f"CONFIG_{sym}=y")
               elif any(k in sym for k in ("KPROBE", "SYSCALL", "KPM")):
                   cfg_lines.append(f"# CONFIG_{sym} is not set")
