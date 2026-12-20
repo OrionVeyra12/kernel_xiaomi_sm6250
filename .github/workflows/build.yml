@@ -205,14 +205,21 @@ jobs:
 
           def strip_c_functions(code, func_names):
               pattern = re.compile(
-                  r"^[ \t]*static[^{;]*\b(?:" + "|".join(func_names) + r")\s*\(",
+                  r"^[ \t]*(?:static[ \t]+)?(?:inline[ \t]+)?[^{;]*\b(?:" + "|".join(func_names) + r")\s*\(",
                   re.M
               )
               while True:
                   m = pattern.search(code)
                   if not m:
                       break
+                  semi_pos = code.find(";", m.end())
                   brace_start = code.find("{", m.end())
+                  if semi_pos != -1 and (brace_start == -1 or semi_pos < brace_start):
+                      end_pos = semi_pos + 1
+                      if end_pos < len(code) and code[end_pos] == "\n":
+                          end_pos += 1
+                      code = code[:m.start()] + code[end_pos:]
+                      continue
                   if brace_start == -1:
                       break
                   depth = 0
@@ -269,6 +276,15 @@ jobs:
           has_seccomp_filter_count = os.path.exists("include/linux/seccomp.h") and ("filter_count" in read_file("include/linux/seccomp.h"))
           has_proc_ops = os.path.exists("include/linux/proc_fs.h") and ("struct proc_ops" in read_file("include/linux/proc_fs.h"))
           has_vdso_clock_mode = os.path.exists("include/linux/clocksource.h") and ("vdso_clock_mode" in read_file("include/linux/clocksource.h"))
+          has_selinux_policy = os.path.exists("security/selinux/ss/services.h") and ("struct selinux_policy" in read_file("security/selinux/ss/services.h"))
+
+          avc_h_txt = read_file("security/selinux/include/avc.h") if os.path.exists("security/selinux/include/avc.h") else ""
+          sec_h_txt = read_file("security/selinux/include/security.h") if os.path.exists("security/selinux/include/security.h") else ""
+          netlbl_h_txt = read_file("security/selinux/include/netlabel.h") if os.path.exists("security/selinux/include/netlabel.h") else ""
+
+          avc_reset_call = "avc_ss_reset(selinux_state.avc, seqno);" if re.search(r"avc_ss_reset\s*\([^)]*selinux_avc", avc_h_txt) else "avc_ss_reset(seqno);"
+          status_update_call = "selinux_status_update_policyload(&selinux_state, seqno);" if re.search(r"selinux_status_update_policyload\s*\([^)]*selinux_state", sec_h_txt) else "selinux_status_update_policyload(seqno);"
+          netlbl_call = "selinux_netlbl_cache_invalidate();" if "selinux_netlbl_cache_invalidate" in netlbl_h_txt else ""
 
           # 3. Patch compat Linux 4.14 langsung di seluruh source/header SukiSU (resolve symlink)
           ksu_src = ""
@@ -357,6 +373,91 @@ jobs:
                                   r"(?:\(\s*\*\s*[a-zA-Z_]\w*\s*\)|[a-zA-Z_]\w*)\s*(?:->|\.)\s*vdso_clock_mode\b",
                                   "VDSO_CLOCKMODE_NONE",
                                   src
+                              )
+
+                          if not has_selinux_policy and fn in ("sepolicy.c", "rules.c"):
+                              src = re.sub(r"\bGFP_KERNEL\b", "GFP_ATOMIC", src)
+
+                          if not has_selinux_policy and fn == "rules.c":
+                              src = strip_c_functions(src, [
+                                  "ksu_dup_sepolicy",
+                                  "ksu_destroy_sepolicy",
+                                  "ksu_set_original_types",
+                                  "reset_avc_and_notify",
+                              ])
+                              src = re.sub(r"^[ \t]*struct\s+selinux_policy\b[^;]*;\s*\n?", "", src, flags=re.M)
+                              src = re.sub(r"^[ \t]*mutex_(?:lock|unlock)\s*\(\s*&selinux_state\.policy_mutex\s*\)\s*;\s*\n?", "", src, flags=re.M)
+                              src = re.sub(
+                                  r"^[ \t]*[a-zA-Z_]\w*\s*=\s*(?:rcu_dereference_protected\s*\(\s*)?selinux_state\.policy\b[^;]*;\s*\n?",
+                                  "",
+                                  src,
+                                  flags=re.M
+                              )
+                              src = re.sub(
+                                  r"^[ \t]*if\s*\(\s*!\s*(?:old_pol|pol)\s*\)\s*(?:\{[^{}]*\}|[^;]+;)\s*\n?",
+                                  "",
+                                  src,
+                                  flags=re.M
+                              )
+                              src = re.sub(
+                                  r"^[ \t]*[a-zA-Z_]\w*\s*=\s*ksu_dup_sepolicy\s*\([^;]*\)\s*;\s*\n?",
+                                  "",
+                                  src,
+                                  flags=re.M
+                              )
+                              src = re.sub(
+                                  r"\brcu_access_pointer\s*\(\s*selinux_state\.policy\s*\)",
+                                  "(selinux_state.initialized && selinux_state.ss != NULL)",
+                                  src
+                              )
+
+                              notify_fn = (
+                                  "#include <linux/spinlock.h>\n"
+                                  + ('#include "netlabel.h"\n' if netlbl_call and '"netlabel.h"' not in src else "")
+                                  + "static void ksu_selinux_notify_policyload(u32 seqno)\n"
+                                  "{\n"
+                                  f"\t{avc_reset_call}\n"
+                                  "\tselnl_notify_policyload(seqno);\n"
+                                  f"\t{status_update_call}\n"
+                                  + (f"\t{netlbl_call}\n" if netlbl_call else "")
+                                  + "}\n\n"
+                              )
+                              src = re.sub(
+                                  r"(^[ \t]*void\s+apply_kernelsu_rules\s*\()",
+                                  notify_fn + r"\1",
+                                  src,
+                                  count=1,
+                                  flags=re.M
+                              )
+                              src = re.sub(
+                                  r"^[ \t]*db\s*=\s*&[a-zA-Z_]\w*->policydb\s*;",
+                                  "\tif (!selinux_state.initialized || !selinux_state.ss)\n"
+                                  "\t\treturn;\n"
+                                  "\twrite_lock_irq(&selinux_state.ss->policy_rwlock);\n"
+                                  "\tdb = &selinux_state.ss->policydb;",
+                                  src,
+                                  count=1,
+                                  flags=re.M
+                              )
+                              src = re.sub(
+                                  r"^[ \t]*db\s*=\s*&[a-zA-Z_]\w*->policydb\s*;",
+                                  "\tif (!selinux_state.initialized || !selinux_state.ss)\n"
+                                  "\t\treturn -EINVAL;\n"
+                                  "\twrite_lock_irq(&selinux_state.ss->policy_rwlock);\n"
+                                  "\tdb = &selinux_state.ss->policydb;",
+                                  src,
+                                  flags=re.M
+                              )
+                              src = re.sub(
+                                  r"^[ \t]*rcu_assign_pointer\s*\(\s*selinux_state\.policy\s*,[^;]*\)\s*;"
+                                  r"(?:\s*(?:synchronize_rcu|ksu_destroy_sepolicy|reset_avc_and_notify|avc_ss_reset|selnl_notify_policyload|selinux_status_update_policyload|selinux_netlbl_cache_invalidate)\s*\([^;]*\)\s*;)*",
+                                  "\t{\n"
+                                  "\t\tu32 ksu_seqno = ++selinux_state.ss->latest_granting;\n"
+                                  "\t\twrite_unlock_irq(&selinux_state.ss->policy_rwlock);\n"
+                                  "\t\tksu_selinux_notify_policyload(ksu_seqno);\n"
+                                  "\t}",
+                                  src,
+                                  flags=re.M
                               )
 
                           if ".handle_inode_event" in src and "ksu_handle_event_compat" not in src:
