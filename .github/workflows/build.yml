@@ -60,7 +60,7 @@ jobs:
               with open(path, "w", encoding="utf-8") as f:
                   f.write(content)
 
-          # 0. Buat header compat Linux 4.14 (pgtable.h, uapi/linux/mount.h, vdso/datapage.h)
+          # 0. Buat header compat Linux 4.14 (pgtable.h, uapi/linux/mount.h, include/vdso/*)
           pgt_h = "include/linux/pgtable.h"
           if not os.path.exists(pgt_h):
               write_file(
@@ -94,19 +94,83 @@ jobs:
               )
               print("Created include/uapi/linux/mount.h compat header for Linux 4.14")
 
-          vdso_dp_h = "include/vdso/datapage.h"
-          if not os.path.exists(vdso_dp_h):
-              os.makedirs("include/vdso", exist_ok=True)
-              asm_inc = "#include <asm/vdso_datapage.h>\n" if os.path.exists("arch/arm64/include/asm/vdso_datapage.h") else ""
-              write_file(
-                  vdso_dp_h,
+          vdso_headers = {
+              "limits.h": (
+                  "#ifndef __VDSO_LIMITS_H\n"
+                  "#define __VDSO_LIMITS_H\n\n"
+                  "#include <uapi/linux/limits.h>\n"
+                  "#include <linux/kernel.h>\n\n"
+                  "#endif\n"
+              ),
+              "clocksource.h": (
+                  "#ifndef __VDSO_CLOCKSOURCE_H\n"
+                  "#define __VDSO_CLOCKSOURCE_H\n\n"
+                  "#include <vdso/limits.h>\n\n"
+                  "enum vdso_clock_mode {\n"
+                  "\tVDSO_CLOCKMODE_NONE,\n"
+                  "\tVDSO_CLOCKMODE_ARCHTIMER,\n"
+                  "};\n\n"
+                  "#endif\n"
+              ),
+              "datapage.h": (
                   "#ifndef _VDSO_DATAPAGE_H\n"
                   "#define _VDSO_DATAPAGE_H\n\n"
                   "#include <linux/types.h>\n"
-                  f"{asm_inc}\n"
+                  "#include <vdso/clocksource.h>\n"
+                  + ("#include <asm/vdso_datapage.h>\n" if os.path.exists("arch/arm64/include/asm/vdso_datapage.h") else "")
+                  + "\n#endif\n"
+              ),
+              "helpers.h": (
+                  "#ifndef __VDSO_HELPERS_H\n"
+                  "#define __VDSO_HELPERS_H\n\n"
+                  "#include <asm/barrier.h>\n\n"
                   "#endif\n"
-              )
-              print("Created include/vdso/datapage.h compat header for Linux 4.14")
+              ),
+              "processor.h": (
+                  "#ifndef __VDSO_PROCESSOR_H\n"
+                  "#define __VDSO_PROCESSOR_H\n\n"
+                  "#include <asm/processor.h>\n\n"
+                  "#endif\n"
+              ),
+              "math64.h": (
+                  "#ifndef __VDSO_MATH64_H\n"
+                  "#define __VDSO_MATH64_H\n\n"
+                  "#include <linux/math64.h>\n\n"
+                  "#endif\n"
+              ),
+              "time32.h": (
+                  "#ifndef __VDSO_TIME32_H\n"
+                  "#define __VDSO_TIME32_H\n\n"
+                  "#include <linux/types.h>\n\n"
+                  "#endif\n"
+              ),
+              "time64.h": (
+                  "#ifndef __VDSO_TIME64_H\n"
+                  "#define __VDSO_TIME64_H\n\n"
+                  "#include <linux/time64.h>\n\n"
+                  "#endif\n"
+              ),
+              "time.h": (
+                  "#ifndef __VDSO_TIME_H\n"
+                  "#define __VDSO_TIME_H\n\n"
+                  "#include <linux/time.h>\n"
+                  "#include <vdso/time32.h>\n"
+                  "#include <vdso/time64.h>\n\n"
+                  "#endif\n"
+              ),
+              "vsyscall.h": (
+                  "#ifndef __VDSO_VSYSCALL_H\n"
+                  "#define __VDSO_VSYSCALL_H\n\n"
+                  "#include <vdso/datapage.h>\n\n"
+                  "#endif\n"
+              ),
+          }
+          os.makedirs("include/vdso", exist_ok=True)
+          for vh_name, vh_body in vdso_headers.items():
+              vh_path = os.path.join("include/vdso", vh_name)
+              if not os.path.exists(vh_path):
+                  write_file(vh_path, vh_body)
+                  print(f"Created {vh_path} compat header for Linux 4.14")
 
           # 1. Pastikan drivers/Kconfig & drivers/Makefile terhubung ke drivers/kernelsu
           dk = "drivers/Kconfig"
@@ -203,6 +267,7 @@ jobs:
 
           has_seccomp_bitmap_cache = os.path.exists("kernel/seccomp.c") and ("action_cache" in read_file("kernel/seccomp.c"))
           has_seccomp_filter_count = os.path.exists("include/linux/seccomp.h") and ("filter_count" in read_file("include/linux/seccomp.h"))
+          has_proc_ops = os.path.exists("include/linux/proc_fs.h") and ("struct proc_ops" in read_file("include/linux/proc_fs.h"))
 
           # 3. Patch compat Linux 4.14 langsung di seluruh source/header SukiSU (resolve symlink)
           ksu_src = ""
@@ -253,6 +318,21 @@ jobs:
                                   "0",
                                   src
                               )
+
+                          if not has_proc_ops and "proc_ops" in src:
+                              src = re.sub(r"\bstruct\s+proc_ops\b", "struct file_operations", src)
+                              for op_old, op_new in [
+                                  ("proc_open", "open"),
+                                  ("proc_read", "read"),
+                                  ("proc_write", "write"),
+                                  ("proc_lseek", "llseek"),
+                                  ("proc_release", "release"),
+                                  ("proc_ioctl", "unlocked_ioctl"),
+                                  ("proc_compat_ioctl", "compat_ioctl"),
+                                  ("proc_poll", "poll"),
+                                  ("proc_mmap", "mmap"),
+                              ]:
+                                  src = re.sub(rf"\.{op_old}\b", f".{op_new}", src)
 
                           if ".handle_inode_event" in src and "ksu_handle_event_compat" not in src:
                               compat_fsnotify = (
