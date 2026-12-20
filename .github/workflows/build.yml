@@ -166,7 +166,7 @@ jobs:
                                   "ksu_wrapper_fadvise",
                               ])
                               src = re.sub(
-                                  r"^[ \t]*p->ops\.(?:iopoll|mmap_supported_flags|remap_file_range|fadvise)\s*=.*;\s*\n?",
+                                  r"^[ \t]*p->ops\.(?:iopoll|mmap_supported_flags|remap_file_range|fadvise)\b[^;]*;\s*\n?",
                                   "",
                                   src,
                                   flags=re.M
@@ -298,6 +298,11 @@ jobs:
                               write_file(fp, src)
                               print(f"Patched Linux 4.14 compat in {fp}")
                           ksu_src += src + "\n"
+
+          fw_real = os.path.realpath("drivers/kernelsu/infra/file_wrapper.c")
+          if os.path.exists(fw_real):
+              fw_left = [l.strip() for l in read_file(fw_real).splitlines() if any(k in l for k in ("fadvise", "iopoll", "remap_file_range", "mmap_supported_flags"))]
+              print("Remaining 4.15+ ops in file_wrapper.c:", fw_left)
 
           has_execveat_flag = "ksu_execveat_hook" in ksu_src
           has_execveat_sucompat = "ksu_handle_execveat_sucompat" in ksu_src
