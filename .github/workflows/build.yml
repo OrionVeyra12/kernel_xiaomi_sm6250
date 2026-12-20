@@ -60,7 +60,7 @@ jobs:
               with open(path, "w", encoding="utf-8") as f:
                   f.write(content)
 
-          # 0. Buat header compat include/linux/pgtable.h untuk Linux < 5.8
+          # 0. Buat header compat include/linux/pgtable.h & include/uapi/linux/mount.h untuk Linux 4.14
           pgt_h = "include/linux/pgtable.h"
           if not os.path.exists(pgt_h):
               write_file(
@@ -75,6 +75,24 @@ jobs:
                   "#endif\n"
               )
               print("Created include/linux/pgtable.h compat header for Linux 4.14")
+
+          uapi_mnt_h = "include/uapi/linux/mount.h"
+          if not os.path.exists(uapi_mnt_h):
+              write_file(
+                  uapi_mnt_h,
+                  "#ifndef _UAPI_LINUX_MOUNT_H\n"
+                  "#define _UAPI_LINUX_MOUNT_H\n\n"
+                  "#include <linux/types.h>\n"
+                  "#include <uapi/linux/fs.h>\n\n"
+                  "#ifndef MNT_FORCE\n"
+                  "#define MNT_FORCE 0x00000001\n"
+                  "#define MNT_DETACH 0x00000002\n"
+                  "#define MNT_EXPIRE 0x00000004\n"
+                  "#define UMOUNT_NOFOLLOW 0x00000008\n"
+                  "#endif\n\n"
+                  "#endif\n"
+              )
+              print("Created include/uapi/linux/mount.h compat header for Linux 4.14")
 
           # 1. Pastikan drivers/Kconfig & drivers/Makefile terhubung ke drivers/kernelsu
           dk = "drivers/Kconfig"
@@ -214,6 +232,45 @@ jobs:
 
                           if any(sym in src for sym in uaccess_syms) and "linux/uaccess.h" not in src:
                               extra_incs.append("#include <linux/uaccess.h>")
+
+                          if any(k in src for k in ("ksys_unshare", "ksys_mount", "ksys_umount")) and "_KSU_KSYS_MOUNT_DEFINED" not in src:
+                              extra_defs.append(
+                                  "#ifndef _KSU_KSYS_MOUNT_DEFINED\n"
+                                  "#define _KSU_KSYS_MOUNT_DEFINED\n"
+                                  "#include <linux/version.h>\n"
+                                  "#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 17, 0)\n"
+                                  "#include <linux/syscalls.h>\n"
+                                  "#include <linux/uaccess.h>\n"
+                                  "static inline long ksu_ksys_unshare(unsigned long unshare_flags)\n"
+                                  "{\n"
+                                  "\treturn sys_unshare(unshare_flags);\n"
+                                  "}\n"
+                                  "#define ksys_unshare ksu_ksys_unshare\n"
+                                  "static inline long ksu_ksys_mount(const char *dev_name, const char *dir_name,\n"
+                                  "\t\t\t\t  const char *type, unsigned long flags, void *data)\n"
+                                  "{\n"
+                                  "\tmm_segment_t old_fs = get_fs();\n"
+                                  "\tlong ret;\n"
+                                  "\tset_fs(KERNEL_DS);\n"
+                                  "\tret = sys_mount((char __user *)dev_name, (char __user *)dir_name,\n"
+                                  "\t\t\t(char __user *)type, flags, (void __user *)data);\n"
+                                  "\tset_fs(old_fs);\n"
+                                  "\treturn ret;\n"
+                                  "}\n"
+                                  "#define ksys_mount ksu_ksys_mount\n"
+                                  "static inline long ksu_ksys_umount(const char *name, int flags)\n"
+                                  "{\n"
+                                  "\tmm_segment_t old_fs = get_fs();\n"
+                                  "\tlong ret;\n"
+                                  "\tset_fs(KERNEL_DS);\n"
+                                  "\tret = sys_umount((char __user *)name, flags);\n"
+                                  "\tset_fs(old_fs);\n"
+                                  "\treturn ret;\n"
+                                  "}\n"
+                                  "#define ksys_umount ksu_ksys_umount\n"
+                                  "#endif\n"
+                                  "#endif"
+                              )
 
                           if "SECCOMP_ARCH_NATIVE" in src and "_KSU_SECCOMP_ARCH_DEFINED" not in src:
                               extra_defs.append(
