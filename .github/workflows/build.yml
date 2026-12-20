@@ -127,8 +127,18 @@ jobs:
                           if any(sym in src for sym in uaccess_syms) and "linux/uaccess.h" not in src:
                               extra_incs.append("#include <linux/uaccess.h>")
 
-                          if "__flush_icache_range" in src and "asm/cacheflush.h" not in src:
-                              extra_incs.append("#include <asm/cacheflush.h>")
+                          if "__flush_icache_range" in src:
+                              if "asm/cacheflush.h" not in src:
+                                  extra_incs.append("#include <asm/cacheflush.h>")
+                              if "_KSU_FLUSH_ICACHE_DEFINED" not in src:
+                                  extra_defs.append(
+                                      "#ifndef _KSU_FLUSH_ICACHE_DEFINED\n"
+                                      "#define _KSU_FLUSH_ICACHE_DEFINED\n"
+                                      "#ifndef __flush_icache_range\n"
+                                      "#define __flush_icache_range(start, end) flush_icache_range((unsigned long)(start), (unsigned long)(end))\n"
+                                      "#endif\n"
+                                      "#endif"
+                                  )
 
                           if "__pte_to_phys" in src and "_KSU_PTE_TO_PHYS_DEFINED" not in src:
                               extra_defs.append(
