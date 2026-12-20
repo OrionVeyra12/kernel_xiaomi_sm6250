@@ -268,6 +268,7 @@ jobs:
           has_seccomp_bitmap_cache = os.path.exists("kernel/seccomp.c") and ("action_cache" in read_file("kernel/seccomp.c"))
           has_seccomp_filter_count = os.path.exists("include/linux/seccomp.h") and ("filter_count" in read_file("include/linux/seccomp.h"))
           has_proc_ops = os.path.exists("include/linux/proc_fs.h") and ("struct proc_ops" in read_file("include/linux/proc_fs.h"))
+          has_vdso_clock_mode = os.path.exists("include/linux/clocksource.h") and ("vdso_clock_mode" in read_file("include/linux/clocksource.h"))
 
           # 3. Patch compat Linux 4.14 langsung di seluruh source/header SukiSU (resolve symlink)
           ksu_src = ""
@@ -333,6 +334,28 @@ jobs:
                                   ("proc_mmap", "mmap"),
                               ]:
                                   src = re.sub(rf"\.{op_old}\b", f".{op_new}", src)
+
+                          if not has_vdso_clock_mode and ("vdso_clock_mode" in src or ".clock_mode" in src):
+                              src = re.sub(
+                                  r"\bvdso\s*\[[^\[\];]+\]\s*\.\s*clock_mode\s*=\s*[^;]+;",
+                                  "(void)0;",
+                                  src
+                              )
+                              src = re.sub(
+                                  r"(?:\(\s*\*\s*[a-zA-Z_]\w*\s*\)|[a-zA-Z_]\w*)\s*(?:->|\.)\s*vdso_clock_mode\s*=\s*[^;]+;",
+                                  "(void)0;",
+                                  src
+                              )
+                              src = re.sub(
+                                  r"\bvdso\s*\[[^\[\];]+\]\s*\.\s*clock_mode\b",
+                                  "VDSO_CLOCKMODE_NONE",
+                                  src
+                              )
+                              src = re.sub(
+                                  r"(?:\(\s*\*\s*[a-zA-Z_]\w*\s*\)|[a-zA-Z_]\w*)\s*(?:->|\.)\s*vdso_clock_mode\b",
+                                  "VDSO_CLOCKMODE_NONE",
+                                  src
+                              )
 
                           if ".handle_inode_event" in src and "ksu_handle_event_compat" not in src:
                               compat_fsnotify = (
