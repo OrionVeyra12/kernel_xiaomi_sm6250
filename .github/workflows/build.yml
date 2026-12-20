@@ -188,6 +188,7 @@ jobs:
               return code
 
           has_seccomp_bitmap_cache = os.path.exists("kernel/seccomp.c") and ("action_cache" in read_file("kernel/seccomp.c"))
+          has_seccomp_filter_count = os.path.exists("include/linux/seccomp.h") and ("filter_count" in read_file("include/linux/seccomp.h"))
 
           # 3. Patch compat Linux 4.14 langsung di seluruh source/header SukiSU (resolve symlink)
           ksu_src = ""
@@ -226,6 +227,18 @@ jobs:
 
                           if fn == "seccomp_cache.c" and not has_seccomp_bitmap_cache:
                               src = stub_cache_functions(src)
+
+                          if not has_seccomp_filter_count and "filter_count" in src:
+                              src = re.sub(
+                                  r"\batomic_set\s*\(\s*&[^;()]*seccomp\.filter_count\s*,\s*[^;()]+\s*\)\s*;",
+                                  "(void)0;",
+                                  src
+                              )
+                              src = re.sub(
+                                  r"\batomic_read\s*\(\s*&[^()]*seccomp\.filter_count\s*\)",
+                                  "0",
+                                  src
+                              )
 
                           if ".handle_inode_event" in src and "ksu_handle_event_compat" not in src:
                               compat_fsnotify = (
