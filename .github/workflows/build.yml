@@ -1,13 +1,11 @@
-name: Build Kernel NeZhaV1
+name: Build Kernel InterStellar-V1
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - a
 
 env:
-  KERNEL_NAME: NeZhaV1
+  KERNEL_NAME: InterStellar-V1
   BUILD_USER: OrionVeyra
   BUILD_HOST: ArchLinux
 
@@ -20,54 +18,23 @@ jobs:
         with:
           fetch-depth: 10
 
-      - name: Install Dependencies & Prebuilt SDClang 14.1.5
+      - name: Install Dependencies & Ubuntu Clang 12
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git git-lfs libncurses5 libssl-dev libelf-dev python3 zip zstd \
-            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi binutils-aarch64-linux-gnu
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libncurses5 libssl-dev libelf-dev python3 zip zstd \
+            clang-12 lld-12 llvm-12 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-          for i in 1 2 3; do
-            rm -rf sdclang
-            git clone --depth=1 -b 14 https://github.com/ZyCromerZ/SDClang.git sdclang && break
-            sleep 5
+          for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
+            if [ -x "/usr/bin/${tool}-12" ]; then
+              sudo ln -sf "/usr/bin/${tool}-12" "/usr/local/bin/${tool}"
+            fi
           done
 
-          git -C sdclang lfs pull || true
+          echo "=== Verified Toolchain ==="
+          clang --version | head -n 2
+          ld.lld --version | head -n 1
 
-          for archive in sdclang/*.tar.gz sdclang/*.tgz sdclang/*.tar.xz sdclang/*.tar.zst; do
-            [ -f "$archive" ] && tar -xf "$archive" -C sdclang
-          done
-
-          CLANG_BIN_PATH=$(find "$PWD/sdclang" -maxdepth 4 \( -name "clang" -o -name "clang-14" \) -xtype f -executable 2>/dev/null | head -n 1)
-          if [ -z "$CLANG_BIN_PATH" ]; then
-            echo "Error: Binary clang SDClang tidak ditemukan. Isi direktori sdclang:"
-            find "$PWD/sdclang" -maxdepth 3
-            exit 1
-          fi
-
-          SDCLANG_BIN=$(dirname "$CLANG_BIN_PATH")
-          if [ ! -e "$SDCLANG_BIN/clang" ] && [ -e "$SDCLANG_BIN/clang-14" ]; then
-            ln -sf clang-14 "$SDCLANG_BIN/clang"
-            ln -sf clang-14 "$SDCLANG_BIN/clang++"
-          fi
-
-          SDCLANG_LIB=$(find "$PWD/sdclang" -maxdepth 4 -type d \( -name "lib" -o -name "lib64" \) 2>/dev/null | paste -sd: -)
-
-          echo "$SDCLANG_BIN" >> $GITHUB_PATH
-          [ -n "$SDCLANG_LIB" ] && echo "LD_LIBRARY_PATH=$SDCLANG_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> $GITHUB_ENV
-
-          export PATH="$SDCLANG_BIN:$PATH"
-          [ -n "$SDCLANG_LIB" ] && export LD_LIBRARY_PATH="$SDCLANG_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-
-          echo "=== Verified SDClang Path: $(which clang) ==="
-          clang --version
-          aarch64-linux-gnu-ld --version | head -n 1
-          if clang --version | grep -qi "Ubuntu clang"; then
-            echo "Error: Masih menggunakan Ubuntu clang, bukan SDClang!"
-            exit 1
-          fi
-
-      - name: Setup SukiSU Nova (No KPM)
+      - name: Setup SukiSU Nova (Kprobes, No KPM)
         run: |
           git config --global http.version HTTP/1.1
           git config --global http.postBuffer 524288000
@@ -77,7 +44,44 @@ jobs:
             sleep 5
           done
 
-      - name: Setup KCAL, WALT, Adreno 618, LPDDR4X 8GB, UFS 2.1, Wakelock Blocker & EXT4/Dynamic Optimizations
+          if [ ! -f drivers/kernelsu/Kconfig ]; then
+            echo "Error: drivers/kernelsu/Kconfig tidak ditemukan setelah setup.sh!"
+            exit 1
+          fi
+          echo "=== SukiSU Nova berhasil terpasang di drivers/kernelsu ==="
+
+      - name: Patch Makefile.build & lib-ksyms for ThinLTO
+        run: |
+          python3 - << 'EOF'
+          p = "scripts/Makefile.build"
+          lines = open(p).readlines()
+          out = []
+          i = 0
+          patched = 0
+          while i < len(lines):
+              if lines[i].startswith(("cmd_link_multi-y", "cmd_link_multi-m")):
+                  start = i
+                  while lines[i].rstrip().endswith("\\") and i + 1 < len(lines):
+                      i += 1
+                  block = "".join(lines[start:i + 1])
+                  if "$(link_multi_deps)" in block:
+                      block = block.replace("$(link_multi_deps)", "@$@.in").replace("=", "= $(file >$@.in,$(link_multi_deps))", 1)
+                      patched += 1
+                  out.append(block)
+              else:
+                  out.append(lines[i])
+              i += 1
+          assert patched >= 1, "cmd_link_multi tidak ditemukan"
+          open(p, "w").writelines(out)
+          print(f"Patched {patched} rules cleanly")
+          EOF
+
+          if [ -f arch/arm64/lib/Makefile ] && ! grep -q "CFLAGS_REMOVE_lib-ksyms.o" arch/arm64/lib/Makefile; then
+            echo 'CFLAGS_REMOVE_lib-ksyms.o = $(CC_FLAGS_LTO)' >> arch/arm64/lib/Makefile
+            echo "Disabled LTO on arch/arm64/lib/lib-ksyms.o"
+          fi
+
+      - name: Setup KCAL, WALT, Adreno 618, LPDDR4X 8GB, UFS 2.1 & EXT4 Optimizations
         run: |
           python3 - << 'EOF'
           import os, re, glob
@@ -138,22 +142,7 @@ jobs:
                       open(fpath, "w").write(dst)
                       print(f"Memory/UFS: applied {label} in {fpath}")
 
-          # 5. Wakelock Blocker (IPA_WS, qcom_rx_wakelock, wlan_rx_wake, wlan_wake)
-          wakeup_c = "kernel/power/wakeup.c"
-          if os.path.exists(wakeup_c):
-              wk = open(wakeup_c).read()
-              if "qcom_rx_wakelock" not in wk and "ws->active = true;" in wk:
-                  blocker = (
-                      'if (ws && ws->name && (!strcmp(ws->name, "qcom_rx_wakelock") || '
-                      '!strcmp(ws->name, "wlan_rx_wake") || !strcmp(ws->name, "wlan_wake") || '
-                      '!strcmp(ws->name, "IPA_WS")))\n\t\treturn;\n\n\tws->active = true;'
-                  )
-                  wk2 = wk.replace("ws->active = true;", blocker, 1)
-                  if wk != wk2:
-                      open(wakeup_c, "w").write(wk2)
-                      print("Power: applied QCOM/WLAN wakelock blocker in kernel/power/wakeup.c")
-
-          # 6. KCAL dengan Preset AMOLED Default (256 254 245 | Sat 275 | Val 252 | Cont 262)
+          # 5. KCAL dengan Preset AMOLED Default (256 254 245 | Sat 275 | Val 252 | Cont 262)
           existing_kcal = glob.glob("drivers/**/*kcal*", recursive=True)
           if existing_kcal:
               print("KCAL sudah tersedia di source:", existing_kcal)
@@ -340,7 +329,6 @@ jobs:
           export ARCH=arm64
           export SUBARCH=arm64
 
-          # Bersihkan EXTRAVERSION, tanda '+', dan sisa file localversion lama
           sed -i 's/^EXTRAVERSION =.*/EXTRAVERSION =/' Makefile
           rm -f localversion*
           python3 -c 'import os; p="scripts/setlocalversion"; os.path.exists(p) and open(p,"w").write(open(p).read().replace("${scm:++}",""))'
@@ -358,15 +346,20 @@ jobs:
           make O=out ARCH=arm64 $DEFCONFIG
 
           ./scripts/config --file out/.config \
+            -e KALLSYMS \
+            -e KALLSYMS_ALL \
+            -e KPROBES \
+            -e KRETPROBES \
             -e KSU \
+            -e KSU_KPROBES_HOOK \
+            -d KSU_MANUAL_HOOK \
             -d KPM \
-            -d KSU_KPROBES_HOOK \
             -e OVERLAY_FS \
             -d LOCALVERSION_AUTO \
             --set-str LOCALVERSION "-${KERNEL_NAME}" \
-            -e LTO_NONE \
-            -d LTO_CLANG \
-            -d THINLTO \
+            -d LTO_NONE \
+            -e LTO_CLANG \
+            -e THINLTO \
             -e ARM64_LSE_ATOMICS \
             -e ARM64_VHE \
             -e ARM64_CRYPTO \
@@ -380,21 +373,6 @@ jobs:
             -d HZ_250 \
             -d HZ_1000 \
             -e WQ_POWER_EFFICIENT_DEFAULT \
-            -d FTRACE \
-            -d FUNCTION_TRACER \
-            -d FUNCTION_GRAPH_TRACER \
-            -d STACK_TRACER \
-            -d DYNAMIC_FTRACE \
-            -d SCHED_DEBUG \
-            -d SLUB_DEBUG \
-            -d DEBUG_LIST \
-            -d DEBUG_SG \
-            -d DEBUG_NOTIFIERS \
-            -d DEBUG_CREDENTIALS \
-            -d DEBUG_PI_LIST \
-            -d PROVE_LOCKING \
-            -d LOCK_STAT \
-            -d DEBUG_LOCK_ALLOC \
             -e EXT4_FS \
             -e EXT4_FS_POSIX_ACL \
             -e EXT4_FS_SECURITY \
@@ -425,6 +403,10 @@ jobs:
             -e CRYPTO_LZ4HC \
             -e COMPACTION \
             -e PSI
+
+          for cfg in $(grep -rhE "config KSU_.*KPROBE" drivers/kernelsu/Kconfig* 2>/dev/null | awk '{print $2}'); do
+            ./scripts/config --file out/.config -e "$cfg"
+          done
 
           if [ -f arch/arm64/kernel/vdso32/Makefile ] && grep -q "config COMPAT_VDSO" arch/arm64/Kconfig 2>/dev/null; then
             ./scripts/config --file out/.config -e COMPAT_VDSO
@@ -471,11 +453,15 @@ jobs:
 
           make O=out ARCH=arm64 olddefconfig
 
+          echo "=== Verifikasi Konfigurasi SukiSU Nova ==="
+          grep -E "^CONFIG_(KSU|KPROBES|KRETPROBES|OVERLAY_FS)" out/.config || true
+          grep -q "^CONFIG_KSU=y" out/.config || { echo "Error: CONFIG_KSU tidak aktif!"; exit 1; }
+          grep -q "^CONFIG_KPROBES=y" out/.config || { echo "Error: CONFIG_KPROBES tidak aktif!"; exit 1; }
+
           if grep -q "^CONFIG_MQ_IOSCHED_KYBER=y" out/.config; then
             python3 -c 'p="block/elevator.c"; t=open(p).read(); open(p,"w").write(t.replace("\"mq-deadline\"","\"kyber\"",1))'
           fi
 
-          # Pastikan akhiran -NeZhaV1 menempel pada kernelrelease
           KREL=$(make -s O=out ARCH=arm64 kernelrelease)
           if [[ "$KREL" != *"-${KERNEL_NAME}" ]]; then
             sed -i "s/^EXTRAVERSION =.*/EXTRAVERSION = -${KERNEL_NAME}/" Makefile
@@ -491,13 +477,13 @@ jobs:
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            LD=aarch64-linux-gnu-ld \
-            AR=aarch64-linux-gnu-ar \
-            NM=aarch64-linux-gnu-nm \
-            OBJCOPY=aarch64-linux-gnu-objcopy \
-            OBJDUMP=aarch64-linux-gnu-objdump \
-            STRIP=aarch64-linux-gnu-strip \
-            KCFLAGS="-Wno-error -mtune=cortex-a76" \
+            LD=ld.lld \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            STRIP=llvm-strip \
+            KCFLAGS="-Wno-error" \
             KBUILD_BUILD_USER="${BUILD_USER}" \
             KBUILD_BUILD_HOST="${BUILD_HOST}" 2>&1 | tee build.log; then
             echo ""
@@ -505,13 +491,8 @@ jobs:
             echo "   FILTER ERROR (Error 1 / Error 2)       "
             echo "=========================================="
             grep -n -C 2 -E "(: error:|: fatal error:|undefined reference to|Error [12]|\] Error )" build.log | tail -n 80 || true
-            echo ""
-            echo "=========================================="
-            echo "   FILTER WARNING                         "
-            echo "=========================================="
-            grep -n ": warning:" build.log | sed -E 's/^[0-9]+://' | sort -u | tail -n 50 || true
             {
-              echo "### Build Gagal — Filter Error & Warning"
+              echo "### Build Gagal — Filter Error"
               echo '```text'
               grep -n -C 2 -E "(: error:|: fatal error:|undefined reference to|Error [12]|\] Error )" build.log | tail -n 60 || true
               echo '```'
@@ -519,11 +500,10 @@ jobs:
             exit 1
           fi
 
-          echo ""
-          echo "=== FILTER WARNING (BUILD SUKSES) ==="
-          grep -n ": warning:" build.log | sed -E 's/^[0-9]+://' | sort -u | tail -n 40 || true
-
-      - name: Pack AnyKernel3 & Show Detailed Commit Summary
+      - name: Pack AnyKernel3, Summary & Telegram Notification
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ -f out/arch/arm64/boot/Image.gz-dtb ]; then
             cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
@@ -557,98 +537,31 @@ jobs:
           export ZIP_NAME
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
-          python3 - << 'EOF'
-          import os, subprocess, hashlib
+          KVER=$(cat out/include/config/kernel.release 2>/dev/null || echo "4.14.357-InterStellar-V1")
+          MD5_HASH=$(md5sum "$ZIP_NAME" | awk '{print $1}')
+          ZIP_SIZE=$(du -h "$ZIP_NAME" | cut -f1)
 
-          def sh(cmd):
-              return subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL).strip()
+          {
+            echo "## Build Kernel InterStellar-V1 Selesai"
+            echo ""
+            echo "| Komponen | Detail |"
+            echo "| :--- | :--- |"
+            echo "| **File Zip** | \`$ZIP_NAME\` (**$ZIP_SIZE**) |"
+            echo "| **Kernel Release** | \`$KVER\` |"
+            echo "| **Build Identity** | \`${BUILD_USER}@${BUILD_HOST}\` |"
+            echo "| **Compiler** | Ubuntu Clang 12 + ThinLTO |"
+            echo "| **Root** | SukiSU Nova (Kprobes, No KPM) + OverlayFS |"
+            echo "| **MD5** | \`$MD5_HASH\` |"
+          } >> $GITHUB_STEP_SUMMARY
 
-          zip_name = os.environ["ZIP_NAME"]
-          zip_size = sh(f"du -h '{zip_name}' | cut -f1")
-          with open(zip_name, "rb") as f:
-              data = f.read()
-          md5_hash = hashlib.md5(data).hexdigest()
-          sha256_hash = hashlib.sha256(data).hexdigest()[:16]
-
-          kver = open("out/include/config/kernel.release").read().strip() if os.path.exists("out/include/config/kernel.release") else "4.14.357-NeZhaV1"
-          build_user = os.environ.get("BUILD_USER", "OrionVeyra")
-          build_host = os.environ.get("BUILD_HOST", "ArchLinux")
-          clang_ver = sh("clang --version | head -n 1")
-
-          server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
-          repo = os.environ.get("GITHUB_REPOSITORY", "")
-          branch = os.environ.get("GITHUB_REF_NAME", "a")
-
-          full_hash = sh("git rev-parse HEAD")
-          short_hash = sh("git rev-parse --short=7 HEAD")
-          commit_url = f"{server}/{repo}/commit/{full_hash}"
-          subject = sh("git log -1 --pretty=%s").replace("|", "\\|")
-          body = sh("git log -1 --pretty=%b")
-          author = sh("git log -1 --pretty='%an <%ae>'").replace("|", "\\|")
-          date_wib = sh("TZ='Asia/Jakarta' git log -1 --date=format:'%d %b %Y, %H:%M WIB' --pretty=%cd")
-          rel_time = sh("git log -1 --pretty=%cr")
-          diff_stat = sh("git show --stat --format='' HEAD")
-
-          recent_raw = sh("git log -n 10 --pretty=format:'%H|%h|%s|%an|%cr'")
-          recent_lines = []
-          for line in recent_raw.splitlines():
-              parts = line.split("|", 4)
-              if len(parts) == 5:
-                  h_full, h_short, msg, auth, rtime = parts
-                  recent_lines.append(f"- [`{h_short}`]({server}/{repo}/commit/{h_full}) {msg} — *{auth} ({rtime})*")
-
-          summary = [
-              "## Build Kernel NeZhaV1 Selesai",
-              "",
-              "### Informasi Build & File",
-              "| Komponen | Detail |",
-              "| :--- | :--- |",
-              f"| **File Zip** | `{zip_name}` (**{zip_size}**) |",
-              f"| **Kernel Release** | `{kver}` |",
-              f"| **Build Identity** | `{build_user}@{build_host}` |",
-              f"| **Compiler** | `{clang_ver}` |",
-              f"| **Device / Branch** | `miatoll` (`sm6250`) — Branch `{branch}` |",
-              f"| **Checksum** | MD5: `{md5_hash}` · SHA256: `{sha256_hash}...` |",
-              "| **Fitur Aktif** | SukiSU Nova (No KPM), OverlayFS, ARMv8-A (-mtune=cortex-a76), HZ 300, Power-Efficient WQ, Zero-Debug, EXT4 & Dynamic Partitions, WALT, Adreno 618, LPDDR4X 8GB, UFS 128KB, Wakelock Blocker, KCAL AMOLED, BBR, Kyber |",
-              "",
-              "### Detail Latest Commit",
-              "| Atribut | Keterangan |",
-              "| :--- | :--- |",
-              f"| **Commit Hash** | [`{short_hash}`]({commit_url}) (`{full_hash}`) |",
-              f"| **Pesan Commit** | **{subject}** |",
-              f"| **Author** | {author} |",
-              f"| **Waktu Commit** | {date_wib} ({rel_time}) |",
-              "",
-          ]
-
-          if body:
-              summary += [
-                  "**Deskripsi Commit:**",
-                  "```text",
-                  body,
-                  "```",
-                  "",
-              ]
-
-          if diff_stat:
-              summary += [
-                  "**File yang Diubah pada Commit Terakhir:**",
-                  "```text",
-                  diff_stat,
-                  "```",
-                  "",
-              ]
-
-          if recent_lines:
-              summary += [
-                  "### Changelog (10 Commit Terakhir)",
-                  *recent_lines,
-                  "",
-              ]
-
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as sf:
-              sf.write("\n".join(summary) + "\n")
-          EOF
+          if [ -n "$BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
+            CAPTION="🚀 <b>${KERNEL_NAME} Build Succeeded!</b>%0A🐧 <b>Kernel:</b> <code>${KVER}</code>%0A📱 <b>Device:</b> miatoll (sm6250)%0A🛠 <b>Compiler:</b> Ubuntu Clang 12 (ThinLTO)%0A🔑 <b>Root:</b> SukiSU Nova (Kprobes, No KPM)%0A📦 <b>Size:</b> ${ZIP_SIZE}%0A🔐 <b>MD5:</b> <code>${MD5_HASH}</code>"
+            curl -fsSL -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" \
+              -F chat_id="${CHAT_ID}" \
+              -F document=@"${ZIP_NAME}" \
+              -F caption="${CAPTION}" \
+              -F parse_mode="HTML" || echo "Warning: Gagal mengirim notifikasi Telegram"
+          fi
 
       - name: Upload Kernel Zip
         uses: actions/upload-artifact@v4
