@@ -100,6 +100,7 @@ jobs:
           # 3. Patch compat Linux 4.14 langsung di seluruh source/header SukiSU (resolve symlink)
           ksu_src = ""
           seen_files = set()
+          uaccess_syms = ("strncpy_from_user", "strnlen_user", "copy_from_user", "copy_to_user", "get_user", "put_user", "access_ok")
           for base_dir in ["KernelSU", "drivers/kernelsu"]:
               if not os.path.exists(base_dir):
                   continue
@@ -115,6 +116,17 @@ jobs:
 
                           if "#include <linux/pgtable.h>" in src:
                               src = src.replace("#include <linux/pgtable.h>", "#include <linux/mm.h>\n#include <asm/pgtable.h>")
+
+                          if any(sym in src for sym in uaccess_syms) and "linux/uaccess.h" not in src:
+                              inc_matches = list(re.finditer(r"^\s*#include\s+[<\"][^>\"]+[>\"]", src, re.M))
+                              if inc_matches:
+                                  last_inc = inc_matches[-1].end()
+                                  src = src[:last_inc] + "\n#include <linux/uaccess.h>" + src[last_inc:]
+                              else:
+                                  src = "#include <linux/uaccess.h>\n" + src
+
+                          if "access_ok(" in src:
+                              src = re.sub(r"\baccess_ok\s*\(\s*([^,()]+)\s*,\s*([^,()]+)\s*\)", r"access_ok(VERIFY_READ, \1, \2)", src)
 
                           prefix = ""
                           if "syscall_fn_t" in src and "_KSU_SYSCALL_FN_T_DEFINED" not in src:
@@ -134,11 +146,6 @@ jobs:
                               open(fp, "w").write(src)
                               print(f"Patched Linux 4.14 compat in {fp}")
                           ksu_src += src + "\n"
-
-          sh_real = os.path.realpath("drivers/kernelsu/hook/syscall_hook.h")
-          if os.path.exists(sh_real):
-              print("=== Verified top 8 lines of syscall_hook.h ===")
-              print("\n".join(open(sh_real).read().splitlines()[:8]))
 
           has_execveat_flag = "ksu_execveat_hook" in ksu_src
           has_execveat_sucompat = "ksu_handle_execveat_sucompat" in ksu_src
