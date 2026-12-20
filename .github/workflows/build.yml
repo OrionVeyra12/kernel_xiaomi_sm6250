@@ -73,7 +73,7 @@ jobs:
                   print("Linked kernelsu into drivers/Makefile")
 
           # 2. Paksa default choice di drivers/kernelsu/Kconfig ke Manual Hook jika memakai choice
-          ksu_kc = "drivers/kernelsu/Kconfig"
+          ksu_kc = os.path.realpath("drivers/kernelsu/Kconfig")
           ktxt = open(ksu_kc).read()
           manual_syms = re.findall(r"^\s*config\s+(KSU_[A-Z0-9_]*MANUAL[A-Z0-9_]*)", ktxt, re.M)
           if manual_syms and "choice" in ktxt:
@@ -83,12 +83,16 @@ jobs:
                   open(ksu_kc, "w").write(ktxt_new)
                   print(f"Set default Kconfig hook choice to {m_sym}")
 
-          # 3. Definisikan langsung syscall_fn_t & guard MODULE_IMPORT_NS di seluruh file drivers/kernelsu
+          # 3. Telusuri symlink drivers/kernelsu (followlinks=True) dan tambahkan compat header Linux 4.14
           ksu_src = ""
-          for root, _, files in os.walk("drivers/kernelsu"):
+          seen_files = set()
+          for root, _, files in os.walk("drivers/kernelsu", followlinks=True):
               for fn in files:
                   if fn.endswith((".c", ".h")):
-                      fp = os.path.join(root, fn)
+                      fp = os.path.realpath(os.path.join(root, fn))
+                      if fp in seen_files:
+                          continue
+                      seen_files.add(fp)
                       src = open(fp, errors="ignore").read()
                       prefix = ""
                       if "syscall_fn_t" in src and "typedef long (*syscall_fn_t)" not in src:
@@ -101,9 +105,10 @@ jobs:
                           print(f"Applied Linux 4.14 compat headers in {fp}")
                       ksu_src += src + "\n"
 
-          if os.path.exists("drivers/kernelsu/hook/syscall_hook.h"):
-              print("=== Top 15 lines of drivers/kernelsu/hook/syscall_hook.h ===")
-              print("\n".join(open("drivers/kernelsu/hook/syscall_hook.h").read().splitlines()[:15]))
+          sh_path = os.path.realpath("drivers/kernelsu/hook/syscall_hook.h")
+          if os.path.exists(sh_path):
+              print("=== Top 10 lines of syscall_hook.h ===")
+              print("\n".join(open(sh_path).read().splitlines()[:10]))
 
           has_execveat_flag = "ksu_execveat_hook" in ksu_src
           has_execveat_sucompat = "ksu_handle_execveat_sucompat" in ksu_src
