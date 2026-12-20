@@ -49,6 +49,25 @@ jobs:
             exit 1
           fi
 
+          # Buat global compat header yang dipaksa masuk via KCFLAGS (-include) ke semua unit kompilasi
+          cat << 'EOF' > include/linux/ksu_compat.h
+          #ifndef _KSU_LINUX414_COMPAT_H
+          #define _KSU_LINUX414_COMPAT_H
+
+          #include <linux/version.h>
+          #include <linux/ptrace.h>
+
+          #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 17, 0)
+          typedef long (*syscall_fn_t)(const struct pt_regs *regs);
+          #endif
+
+          #ifndef MODULE_IMPORT_NS
+          #define MODULE_IMPORT_NS(ns)
+          #endif
+
+          #endif
+          EOF
+
           python3 - << 'EOF'
           import os, re
 
@@ -83,7 +102,7 @@ jobs:
                   open(ksu_kc, "w").write(ktxt_new)
                   print(f"Set default Kconfig hook choice to {m_sym}")
 
-          # 3. Telusuri symlink drivers/kernelsu (followlinks=True) dan tambahkan compat header Linux 4.14
+          # 3. Kumpulkan seluruh source drivers/kernelsu (termasuk symlink)
           ksu_src = ""
           seen_files = set()
           for root, _, files in os.walk("drivers/kernelsu", followlinks=True):
@@ -93,22 +112,7 @@ jobs:
                       if fp in seen_files:
                           continue
                       seen_files.add(fp)
-                      src = open(fp, errors="ignore").read()
-                      prefix = ""
-                      if "syscall_fn_t" in src and "typedef long (*syscall_fn_t)" not in src:
-                          prefix += "#include <linux/ptrace.h>\ntypedef long (*syscall_fn_t)(const struct pt_regs *regs);\n"
-                      if "MODULE_IMPORT_NS" in src and "#ifndef MODULE_IMPORT_NS" not in src:
-                          prefix += "#ifndef MODULE_IMPORT_NS\n#define MODULE_IMPORT_NS(ns)\n#endif\n"
-                      if prefix:
-                          src = prefix + src
-                          open(fp, "w").write(src)
-                          print(f"Applied Linux 4.14 compat headers in {fp}")
-                      ksu_src += src + "\n"
-
-          sh_path = os.path.realpath("drivers/kernelsu/hook/syscall_hook.h")
-          if os.path.exists(sh_path):
-              print("=== Top 10 lines of syscall_hook.h ===")
-              print("\n".join(open(sh_path).read().splitlines()[:10]))
+                      ksu_src += open(fp, errors="ignore").read() + "\n"
 
           has_execveat_flag = "ksu_execveat_hook" in ksu_src
           has_execveat_sucompat = "ksu_handle_execveat_sucompat" in ksu_src
@@ -684,6 +688,8 @@ jobs:
           echo "=== Target Kernel Release ==="
           make -s O=out ARCH=arm64 kernelrelease
 
+          COMPAT_HDR="$(pwd)/include/linux/ksu_compat.h"
+
           set -o pipefail
           if ! make -j$(nproc --all) O=out \
             ARCH=arm64 \
@@ -697,7 +703,7 @@ jobs:
             OBJCOPY=llvm-objcopy \
             OBJDUMP=llvm-objdump \
             STRIP=llvm-strip \
-            KCFLAGS="-Wno-error" \
+            KCFLAGS="-Wno-error -include ${COMPAT_HDR}" \
             KBUILD_BUILD_USER="${BUILD_USER}" \
             KBUILD_BUILD_HOST="${BUILD_HOST}" 2>&1 | tee build.log; then
             echo ""
