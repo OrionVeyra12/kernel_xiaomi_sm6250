@@ -49,6 +49,20 @@ jobs:
             exit 1
           fi
 
+          # Buat header compat include/linux/pgtable.h untuk Linux < 5.8
+          if [ ! -f include/linux/pgtable.h ]; then
+            cat << 'EOF' > include/linux/pgtable.h
+          #ifndef _LINUX_PGTABLE_H
+          #define _LINUX_PGTABLE_H
+
+          #include <linux/mm.h>
+          #include <asm/pgtable.h>
+
+          #endif
+          EOF
+            echo "Created include/linux/pgtable.h compat header for Linux 4.14"
+          fi
+
           python3 - << 'EOF'
           import os, re
 
@@ -83,7 +97,7 @@ jobs:
                   open(ksu_kc, "w").write(ktxt_new)
                   print(f"Set default Kconfig hook choice to {m_sym}")
 
-          # 3. Suntikkan typedef syscall_fn_t & guard MODULE_IMPORT_NS langsung ke file target (resolve symlink)
+          # 3. Patch compat Linux 4.14 langsung di seluruh source/header SukiSU (resolve symlink)
           ksu_src = ""
           seen_files = set()
           for base_dir in ["KernelSU", "drivers/kernelsu"]:
@@ -97,6 +111,11 @@ jobs:
                               continue
                           seen_files.add(fp)
                           src = open(fp, errors="ignore").read()
+                          orig = src
+
+                          if "#include <linux/pgtable.h>" in src:
+                              src = src.replace("#include <linux/pgtable.h>", "#include <linux/mm.h>\n#include <asm/pgtable.h>")
+
                           prefix = ""
                           if "syscall_fn_t" in src and "_KSU_SYSCALL_FN_T_DEFINED" not in src:
                               prefix += (
@@ -110,14 +129,16 @@ jobs:
                               prefix += "#ifndef MODULE_IMPORT_NS\n#define MODULE_IMPORT_NS(ns)\n#endif\n"
                           if prefix:
                               src = prefix + src
+
+                          if src != orig:
                               open(fp, "w").write(src)
-                              print(f"Patched compat in {fp}")
+                              print(f"Patched Linux 4.14 compat in {fp}")
                           ksu_src += src + "\n"
 
           sh_real = os.path.realpath("drivers/kernelsu/hook/syscall_hook.h")
           if os.path.exists(sh_real):
-              print("=== Verified top 10 lines of syscall_hook.h ===")
-              print("\n".join(open(sh_real).read().splitlines()[:10]))
+              print("=== Verified top 8 lines of syscall_hook.h ===")
+              print("\n".join(open(sh_real).read().splitlines()[:8]))
 
           has_execveat_flag = "ksu_execveat_hook" in ksu_src
           has_execveat_sucompat = "ksu_handle_execveat_sucompat" in ksu_src
