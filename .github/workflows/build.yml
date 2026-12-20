@@ -254,7 +254,7 @@ jobs:
                                   "static inline int ksu_fsnotify_add_inode_mark(struct fsnotify_mark *mark,\n"
                                   "\t\t\t\t\t      struct inode *inode, int allow_dups)\n"
                                   "{\n"
-                                  "\treturn fsnotify_add_mark(mark, mark->group, inode, NULL, allow_dups);\n"
+                                  "\treturn fsnotify_add_mark(mark, inode, NULL, allow_dups);\n"
                                   "}\n"
                                   "#define fsnotify_add_inode_mark ksu_fsnotify_add_inode_mark\n"
                                   "#endif\n\n"
