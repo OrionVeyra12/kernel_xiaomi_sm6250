@@ -601,6 +601,10 @@ jobs:
 
                                   if has_flex_avtab_htable:
                                       htable_helper = (
+                                          "static inline int ksu_set_avtab_slot(struct flex_array *fa, unsigned int idx, struct avtab_node *ptr)\n"
+                                          "{\n"
+                                          "\treturn flex_array_put_ptr(fa, idx, ptr, GFP_ATOMIC);\n"
+                                          "}\n\n"
                                           "static inline struct flex_array *ksu_alloc_avtab_htable_1(void)\n"
                                           "{\n"
                                           "\tstruct flex_array *fa = flex_array_alloc(sizeof(struct avtab_node *), 1, GFP_ATOMIC);\n"
@@ -610,7 +614,7 @@ jobs:
                                           "\t\tflex_array_free(fa);\n"
                                           "\t\treturn NULL;\n"
                                           "\t}\n"
-                                          "\tflex_array_put_ptr(fa, 0, NULL, GFP_ATOMIC);\n"
+                                          "\tksu_set_avtab_slot(fa, 0, NULL);\n"
                                           "\treturn fa;\n"
                                           "}\n\n"
                                       )
@@ -628,7 +632,7 @@ jobs:
                                       )
                                       src = re.sub(
                                           r"([a-zA-Z_][\w\.\->]*\bhtable)\s*\[\s*([^\[\]]+)\s*\]\s*=\s*([^;]+)\s*;",
-                                          r"flex_array_put_ptr(\1, \2, \3, GFP_ATOMIC);",
+                                          r"ksu_set_avtab_slot(\1, \2, \3);",
                                           src
                                       )
                                       src = re.sub(
