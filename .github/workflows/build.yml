@@ -403,9 +403,12 @@ jobs:
           has_selinux_rcu_policy = os.path.exists("security/selinux/include/security.h") and bool(re.search(r"\bpolicy\s*;", read_file("security/selinux/include/security.h")))
 
           policydb_h_txt = read_file("security/selinux/ss/policydb.h") if os.path.exists("security/selinux/ss/policydb.h") else ""
+          avtab_h_ss_txt = read_file("security/selinux/ss/avtab.h") if os.path.exists("security/selinux/ss/avtab.h") else ""
           has_flex_type_val = "type_val_to_struct_array" in policydb_h_txt
           has_attr_type_map = "attr_type_map_array" in policydb_h_txt
           has_filename_trans_key = "struct filename_trans_key" in policydb_h_txt
+          has_filename_trans_count = "filename_trans_count" in policydb_h_txt
+          has_flex_avtab_htable = "struct flex_array *htable" in avtab_h_ss_txt
 
           avc_h_txt = read_file("security/selinux/include/avc.h") if os.path.exists("security/selinux/include/avc.h") else ""
           sec_h_txt = read_file("security/selinux/include/security.h") if os.path.exists("security/selinux/include/security.h") else ""
@@ -525,6 +528,7 @@ jobs:
                                           if len(params) < 6:
                                               return ""
                                           p_db, p_s, p_t, p_c, p_o, p_def = params[:6]
+                                          inc_cnt = f"\t{p_db}->filename_trans_count++;\n" if has_filename_trans_count else ""
                                           return (
                                               "{\n"
                                               "\tstruct type_datum *src, *tgt, *out;\n"
@@ -585,16 +589,55 @@ jobs:
                                               "\t\tkfree(new_key);\n"
                                               "\t\treturn false;\n"
                                               "\t}\n"
-                                              f"\t{p_db}->filename_trans_count++;\n"
-                                              "\treturn true;\n"
+                                              + inc_cnt
+                                              + "\treturn true;\n"
                                               "}"
                                           )
                                       src = replace_c_function_body(src, "add_filename_trans", build_add_filename_trans_414)
 
-                                  if has_flex_type_val:
+                                  if has_flex_type_val or has_flex_avtab_htable:
                                       if "linux/flex_array.h" not in src:
                                           src = "#include <linux/flex_array.h>\n" + src
 
+                                  if has_flex_avtab_htable:
+                                      htable_helper = (
+                                          "static inline struct flex_array *ksu_alloc_avtab_htable_1(void)\n"
+                                          "{\n"
+                                          "\tstruct flex_array *fa = flex_array_alloc(sizeof(struct avtab_node *), 1, GFP_ATOMIC);\n"
+                                          "\tif (!fa)\n"
+                                          "\t\treturn NULL;\n"
+                                          "\tif (flex_array_prealloc(fa, 0, 1, GFP_ATOMIC)) {\n"
+                                          "\t\tflex_array_free(fa);\n"
+                                          "\t\treturn NULL;\n"
+                                          "\t}\n"
+                                          "\tflex_array_put_ptr(fa, 0, NULL, GFP_ATOMIC);\n"
+                                          "\treturn fa;\n"
+                                          "}\n\n"
+                                      )
+                                      inc_matches = list(re.finditer(r"^\s*#include\s+[<\"][^>\"]+[>\"]", src, re.M))
+                                      if inc_matches:
+                                          last_inc = inc_matches[-1].end()
+                                          src = src[:last_inc] + "\n" + htable_helper + src[last_inc:]
+                                      else:
+                                          src = htable_helper + src
+
+                                      src = re.sub(
+                                          r"([a-zA-Z_][\w\.\->]*\bhtable)\s*=\s*(?:kcalloc|kzalloc|kmalloc)\s*\([^;]+\)\s*;",
+                                          r"\1 = ksu_alloc_avtab_htable_1();",
+                                          src
+                                      )
+                                      src = re.sub(
+                                          r"([a-zA-Z_][\w\.\->]*\bhtable)\s*\[\s*([^\[\]]+)\s*\]\s*=\s*([^;]+)\s*;",
+                                          r"flex_array_put_ptr(\1, \2, \3, GFP_ATOMIC);",
+                                          src
+                                      )
+                                      src = re.sub(
+                                          r"([a-zA-Z_][\w\.\->]*\bhtable)\s*\[\s*([^\[\]]+)\s*\]",
+                                          r"((struct avtab_node *)flex_array_get_ptr(\1, \2))",
+                                          src
+                                      )
+
+                                  if has_flex_type_val:
                                       def build_add_type_414(params):
                                           if len(params) < 2:
                                               return ""
