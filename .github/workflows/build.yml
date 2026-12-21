@@ -219,21 +219,14 @@ jobs:
 
           def strip_c_functions(code, func_names):
               pattern = re.compile(
-                  r"^[ \t]*(?:static[ \t]+)?(?:inline[ \t]+)?[^{;]*\b(?:" + "|".join(func_names) + r")\s*\(",
+                  r"^[ \t]*static[^{;]*\b(?:" + "|".join(func_names) + r")\s*\(",
                   re.M
               )
               while True:
                   m = pattern.search(code)
                   if not m:
                       break
-                  semi_pos = code.find(";", m.end())
                   brace_start = code.find("{", m.end())
-                  if semi_pos != -1 and (brace_start == -1 or semi_pos < brace_start):
-                      end_pos = semi_pos + 1
-                      if end_pos < len(code) and code[end_pos] == "\n":
-                          end_pos += 1
-                      code = code[:m.start()] + code[end_pos:]
-                      continue
                   if brace_start == -1:
                       break
                   brace_end = find_matching_brace(code, brace_start)
@@ -246,14 +239,12 @@ jobs:
               return code
 
           def strip_decls_and_funcs_with_token(code, token):
-              # Hapus prototype/deklarasi top-level yang mengandung token
               code = re.sub(
                   r"^[ \t]*[^\n{};]*\b" + re.escape(token) + r"\b[^\n{};]*;\s*\n?",
                   "",
                   code,
                   flags=re.M
               )
-              # Hapus definisi fungsi top-level yang signature-nya mengandung token
               sig_pat = re.compile(r"^[a-zA-Z_][\w\s\*]*\(", re.M)
               pos_search = 0
               while True:
@@ -453,9 +444,8 @@ jobs:
                                   else:
                                       src = notify_fn + src
 
-                                  # Hapus pernyataan duplikasi/RCU selinux_policy di dalam tubuh fungsi rules.c
                                   src = re.sub(r"^[ \t]*[^\n;]*\bstruct\s+selinux_policy\b[^;]*;\s*\n?", "", src, flags=re.M)
-                                  src = re.sub(r"^[ \t]*[^\n;]*\bselinux_state\.policy\b[^;]*;\s*\n?", "", src, flags=re.M)
+                                  src = re.sub(r"^[ \t]*[a-zA-Z_]\w*\s*=\s*[^;{}]*\bselinux_state\.policy\b[^;{}]*;\s*\n?", "", src, flags=re.M)
                                   src = re.sub(r"^[ \t]*[^\n;]*\bksu_dup_sepolicy\b[^;]*;\s*\n?", "", src, flags=re.M)
                                   src = re.sub(r"^[ \t]*[^\n;]*\bksu_destroy_sepolicy\b[^;]*;\s*\n?", "", src, flags=re.M)
                                   src = re.sub(r"^[ \t]*[^\n;]*->latest_granting\b[^;]*;\s*\n?", "", src, flags=re.M)
@@ -465,8 +455,8 @@ jobs:
                                   src = re.sub(r"^[ \t]*selnl_notify_policyload\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
                                   src = re.sub(r"^[ \t]*selinux_status_update_policyload\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
                                   src = re.sub(r"^[ \t]*selinux_netlbl_cache_invalidate\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
+                                  src = re.sub(r"^([ \t]*out_free\s*:)[ \t]*$", r"\1\n\t(void)0;", src, flags=re.M)
 
-                                  # Hapus blok if (!old_pol), if (!pol), dan if (!ksu_set_original_types(...))
                                   for cond_pat in [
                                       r"if\s*\(\s*!\s*(?:old_pol|pol)\s*\)",
                                       r"if\s*\(\s*!\s*ksu_set_original_types\b",
@@ -499,14 +489,12 @@ jobs:
                                               end_del += 1
                                           src = src[:line_start] + src[end_del:]
 
-                                  # Ganti db = &pol->policydb; menjadi db = &selinux_state.ss->policydb;
                                   src = re.sub(
                                       r"\bdb\s*=\s*&[a-zA-Z_]\w*->policydb\s*;",
                                       "db = &selinux_state.ss->policydb;",
                                       src
                                   )
 
-                                  # Ganti mutex_lock/unlock(&selinux_state.policy_mutex) menjadi policy_rwlock + notifikasi
                                   lock_pat = re.compile(r"^[ \t]*mutex_lock\s*\(\s*&selinux_state\.policy_mutex\s*\)\s*;", re.M)
                                   while True:
                                       lm = lock_pat.search(src)
