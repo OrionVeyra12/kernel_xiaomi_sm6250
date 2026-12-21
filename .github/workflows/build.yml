@@ -60,7 +60,7 @@ jobs:
               with open(path, "w", encoding="utf-8") as f:
                   f.write(content)
 
-          # 0. Buat header compat Linux 4.14 (pgtable.h, uapi/linux/mount.h, include/vdso/*)
+          # 0. Buat header compat Linux 4.14 (pgtable.h, minmax.h, overflow.h, uapi/linux/mount.h, include/vdso/*)
           pgt_h = "include/linux/pgtable.h"
           if not os.path.exists(pgt_h):
               write_file(
@@ -75,6 +75,72 @@ jobs:
                   "#endif\n"
               )
               print("Created include/linux/pgtable.h compat header for Linux 4.14")
+
+          minmax_h = "include/linux/minmax.h"
+          if not os.path.exists(minmax_h):
+              write_file(
+                  minmax_h,
+                  "#ifndef _LINUX_MINMAX_H\n"
+                  "#define _LINUX_MINMAX_H\n\n"
+                  "#include <linux/kernel.h>\n"
+                  "#include <linux/types.h>\n"
+                  "#include <linux/bug.h>\n\n"
+                  "#ifndef min3\n"
+                  "#define min3(x, y, z) min((typeof(x))min(x, y), z)\n"
+                  "#endif\n\n"
+                  "#ifndef max3\n"
+                  "#define max3(x, y, z) max((typeof(x))max(x, y), z)\n"
+                  "#endif\n\n"
+                  "#ifndef min_not_zero\n"
+                  "#define min_not_zero(x, y) ({ \\\n"
+                  "\ttypeof(x) __x = (x); \\\n"
+                  "\ttypeof(y) __y = (y); \\\n"
+                  "\t__x == 0 ? __y : ((__y == 0) ? __x : min(__x, __y)); })\n"
+                  "#endif\n\n"
+                  "#ifndef in_range\n"
+                  "#define in_range(val, start, len) ((val) >= (start) && (val) - (start) < (len))\n"
+                  "#endif\n\n"
+                  "#endif\n"
+              )
+              print("Created include/linux/minmax.h compat header for Linux 4.14")
+
+          overflow_h = "include/linux/overflow.h"
+          if not os.path.exists(overflow_h):
+              write_file(
+                  overflow_h,
+                  "#ifndef _LINUX_OVERFLOW_H\n"
+                  "#define _LINUX_OVERFLOW_H\n\n"
+                  "#include <linux/compiler.h>\n"
+                  "#include <linux/types.h>\n"
+                  "#include <linux/limits.h>\n\n"
+                  "#define check_add_overflow(a, b, d) __builtin_add_overflow(a, b, d)\n"
+                  "#define check_sub_overflow(a, b, d) __builtin_sub_overflow(a, b, d)\n"
+                  "#define check_mul_overflow(a, b, d) __builtin_mul_overflow(a, b, d)\n\n"
+                  "static inline size_t __must_check array_size(size_t a, size_t b)\n"
+                  "{\n"
+                  "\tsize_t bytes;\n"
+                  "\tif (check_mul_overflow(a, b, &bytes))\n"
+                  "\t\treturn SIZE_MAX;\n"
+                  "\treturn bytes;\n"
+                  "}\n\n"
+                  "static inline size_t __must_check array3_size(size_t a, size_t b, size_t c)\n"
+                  "{\n"
+                  "\tsize_t bytes;\n"
+                  "\tif (check_mul_overflow(a, b, &bytes))\n"
+                  "\t\treturn SIZE_MAX;\n"
+                  "\tif (check_mul_overflow(bytes, c, &bytes))\n"
+                  "\t\treturn SIZE_MAX;\n"
+                  "\treturn bytes;\n"
+                  "}\n\n"
+                  "#define struct_size(p, member, count) ({ \\\n"
+                  "\tsize_t __sz = sizeof(*(p)); \\\n"
+                  "\tsize_t __arr = array_size(count, sizeof(*(p)->member)); \\\n"
+                  "\tsize_t __tot; \\\n"
+                  "\tcheck_add_overflow(__sz, __arr, &__tot) ? SIZE_MAX : __tot; \\\n"
+                  "})\n\n"
+                  "#endif\n"
+              )
+              print("Created include/linux/overflow.h compat header for Linux 4.14")
 
           uapi_mnt_h = "include/uapi/linux/mount.h"
           if not os.path.exists(uapi_mnt_h):
@@ -401,6 +467,9 @@ jobs:
           has_proc_ops = os.path.exists("include/linux/proc_fs.h") and ("struct proc_ops" in read_file("include/linux/proc_fs.h"))
           has_vdso_clock_mode = os.path.exists("include/linux/clocksource.h") and ("vdso_clock_mode" in read_file("include/linux/clocksource.h"))
           has_selinux_rcu_policy = os.path.exists("security/selinux/include/security.h") and bool(re.search(r"\bpolicy\s*;", read_file("security/selinux/include/security.h")))
+          has_ktime_boottime_ns = os.path.exists("include/linux/timekeeping.h") and ("ktime_get_boottime_ns" in read_file("include/linux/timekeeping.h"))
+          has_poll_t = os.path.exists("include/uapi/linux/types.h") and ("__poll_t" in read_file("include/uapi/linux/types.h"))
+          has_sysfs_emit = os.path.exists("include/linux/sysfs.h") and ("sysfs_emit" in read_file("include/linux/sysfs.h"))
 
           policydb_h_txt = read_file("security/selinux/ss/policydb.h") if os.path.exists("security/selinux/ss/policydb.h") else ""
           avtab_h_ss_txt = read_file("security/selinux/ss/avtab.h") if os.path.exists("security/selinux/ss/avtab.h") else ""
@@ -872,6 +941,27 @@ jobs:
 
                           if ("put_task_struct" in src or "get_task_struct" in src) and "linux/sched/task.h" not in src:
                               extra_incs.append("#include <linux/sched/task.h>")
+
+                          if not has_ktime_boottime_ns and "ktime_get_boottime_ns" in src and "#ifndef ktime_get_boottime_ns" not in src:
+                              extra_defs.append(
+                                  "#ifndef ktime_get_boottime_ns\n"
+                                  "#define ktime_get_boottime_ns() ktime_get_boot_ns()\n"
+                                  "#endif"
+                              )
+
+                          if not has_poll_t and "__poll_t" in src and "#ifndef __poll_t" not in src:
+                              extra_defs.append(
+                                  "#ifndef __poll_t\n"
+                                  "typedef unsigned __bitwise __poll_t;\n"
+                                  "#endif"
+                              )
+
+                          if not has_sysfs_emit and "sysfs_emit" in src and "#ifndef sysfs_emit" not in src:
+                              extra_defs.append(
+                                  "#ifndef sysfs_emit\n"
+                                  "#define sysfs_emit(buf, fmt, ...) scnprintf(buf, PAGE_SIZE, fmt, ##__VA_ARGS__)\n"
+                                  "#endif"
+                              )
 
                           if "pde_data(" in src and "#ifndef pde_data" not in src:
                               extra_defs.append(
