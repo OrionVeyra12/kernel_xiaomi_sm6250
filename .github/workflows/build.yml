@@ -217,6 +217,71 @@ jobs:
                   pos += 1
               return -1
 
+          def skip_stmt_or_block(text, start_pos):
+              pos = start_pos
+              while pos < len(text) and text[pos] in " \t\r\n":
+                  pos += 1
+              if pos < len(text) and text[pos] == "{":
+                  b_end = find_matching_brace(text, pos)
+                  if b_end == -1:
+                      return len(text)
+                  end_del = b_end + 1
+              else:
+                  s_end = text.find(";", pos)
+                  if s_end == -1:
+                      return len(text)
+                  end_del = s_end + 1
+              chk = end_del
+              while chk < len(text) and text[chk] in " \t\r\n":
+                  chk += 1
+              if re.match(r"else\b", text[chk:]):
+                  chk += 4
+                  while chk < len(text) and text[chk] in " \t\r\n":
+                      chk += 1
+                  if re.match(r"if\s*\(", text[chk:]):
+                      p_pos = text.find("(", chk)
+                      p_depth = 0
+                      while p_pos < len(text):
+                          if text[p_pos] == "(":
+                              p_depth += 1
+                          elif text[p_pos] == ")":
+                              p_depth -= 1
+                              if p_depth == 0:
+                                  break
+                          p_pos += 1
+                      return skip_stmt_or_block(text, p_pos + 1)
+                  return skip_stmt_or_block(text, chk)
+              return end_del
+
+          def strip_if_blocks_matching(code, cond_regex):
+              if_pat = re.compile(r"\bif\s*\(")
+              pos_search = 0
+              while True:
+                  m = if_pat.search(code, pos_search)
+                  if not m:
+                      break
+                  p_depth = 0
+                  p_pos = code.find("(", m.start())
+                  while p_pos < len(code):
+                      if code[p_pos] == "(":
+                          p_depth += 1
+                      elif code[p_pos] == ")":
+                          p_depth -= 1
+                          if p_depth == 0:
+                              break
+                      p_pos += 1
+                  cond_str = code[m.end():p_pos]
+                  if re.search(cond_regex, cond_str):
+                      line_start = code.rfind("\n", 0, m.start()) + 1
+                      end_del = skip_stmt_or_block(code, p_pos + 1)
+                      if end_del < len(code) and code[end_del] == "\n":
+                          end_del += 1
+                      code = code[:line_start] + code[end_del:]
+                      pos_search = line_start
+                  else:
+                      pos_search = p_pos + 1
+              return code
+
           def strip_c_functions(code, func_names):
               pattern = re.compile(
                   r"^[ \t]*static[^{;]*\b(?:" + "|".join(func_names) + r")\s*\(",
@@ -425,6 +490,7 @@ jobs:
                                   src = strip_decls_and_funcs_with_token(src, "ksu_dup_sepolicy")
                                   src = strip_decls_and_funcs_with_token(src, "ksu_destroy_sepolicy")
                                   src = strip_decls_and_funcs_with_token(src, "ksu_set_original_types")
+                                  src = strip_decls_and_funcs_with_token(src, "ksu_advance_original_types")
 
                               if fn == "rules.c":
                                   notify_fn = (
@@ -444,10 +510,27 @@ jobs:
                                   else:
                                       src = notify_fn + src
 
-                                  src = re.sub(r"^[ \t]*[^\n;]*\bstruct\s+selinux_policy\b[^;]*;\s*\n?", "", src, flags=re.M)
-                                  src = re.sub(r"^[ \t]*[a-zA-Z_]\w*\s*=\s*[^;{}]*\bselinux_state\.policy\b[^;{}]*;\s*\n?", "", src, flags=re.M)
-                                  src = re.sub(r"^[ \t]*[^\n;]*\bksu_dup_sepolicy\b[^;]*;\s*\n?", "", src, flags=re.M)
-                                  src = re.sub(r"^[ \t]*[^\n;]*\bksu_destroy_sepolicy\b[^;]*;\s*\n?", "", src, flags=re.M)
+                                  src = strip_if_blocks_matching(
+                                      src,
+                                      r"\b(?:backup_sepolicy|old_pol|pol|ksu_set_original_types|ksu_advance_original_types)\b"
+                                  )
+                                  src = re.sub(
+                                      r"\bdb\s*=\s*&(?:old_pol|pol)->policydb\s*;",
+                                      "db = &selinux_state.ss->policydb;",
+                                      src
+                                  )
+                                  src = re.sub(
+                                      r"^[ \t]*[^;{}#]*\b(?:struct\s+selinux_policy|backup_sepolicy|old_pol|ksu_dup_sepolicy|ksu_destroy_sepolicy|ksu_set_original_types|ksu_advance_original_types)\b[^;{}#]*;\s*\n?",
+                                      "",
+                                      src,
+                                      flags=re.M
+                                  )
+                                  src = re.sub(
+                                      r"^[ \t]*[^;{}#]*\bpol\b\s*(?:=|->)[^;{}#]*;\s*\n?",
+                                      "",
+                                      src,
+                                      flags=re.M
+                                  )
                                   src = re.sub(r"^[ \t]*[^\n;]*->latest_granting\b[^;]*;\s*\n?", "", src, flags=re.M)
                                   src = re.sub(r"^[ \t]*synchronize_rcu\s*\(\s*\)\s*;\s*\n?", "", src, flags=re.M)
                                   src = re.sub(r"^[ \t]*reset_avc_and_notify\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
@@ -456,44 +539,6 @@ jobs:
                                   src = re.sub(r"^[ \t]*selinux_status_update_policyload\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
                                   src = re.sub(r"^[ \t]*selinux_netlbl_cache_invalidate\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
                                   src = re.sub(r"^([ \t]*out_free\s*:)[ \t]*$", r"\1\n\t(void)0;", src, flags=re.M)
-
-                                  for cond_pat in [
-                                      r"if\s*\(\s*!\s*(?:old_pol|pol)\s*\)",
-                                      r"if\s*\(\s*!\s*ksu_set_original_types\b",
-                                  ]:
-                                      while True:
-                                          cm = re.search(cond_pat, src)
-                                          if not cm:
-                                              break
-                                          line_start = src.rfind("\n", 0, cm.start()) + 1
-                                          p_depth = 0
-                                          p_pos = src.find("(", cm.start())
-                                          while p_pos < len(src):
-                                              if src[p_pos] == "(":
-                                                  p_depth += 1
-                                              elif src[p_pos] == ")":
-                                                  p_depth -= 1
-                                                  if p_depth == 0:
-                                                      break
-                                              p_pos += 1
-                                          after = p_pos + 1
-                                          while after < len(src) and src[after] in " \t\r\n":
-                                              after += 1
-                                          if after < len(src) and src[after] == "{":
-                                              b_end = find_matching_brace(src, after)
-                                              end_del = b_end + 1
-                                          else:
-                                              s_end = src.find(";", after)
-                                              end_del = s_end + 1
-                                          if end_del < len(src) and src[end_del] == "\n":
-                                              end_del += 1
-                                          src = src[:line_start] + src[end_del:]
-
-                                  src = re.sub(
-                                      r"\bdb\s*=\s*&[a-zA-Z_]\w*->policydb\s*;",
-                                      "db = &selinux_state.ss->policydb;",
-                                      src
-                                  )
 
                                   lock_pat = re.compile(r"^[ \t]*mutex_lock\s*\(\s*&selinux_state\.policy_mutex\s*\)\s*;", re.M)
                                   while True:
