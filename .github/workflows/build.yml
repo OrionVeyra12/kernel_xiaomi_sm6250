@@ -303,6 +303,28 @@ jobs:
                   code = code[:m.start()] + code[end_pos:]
               return code
 
+          def replace_c_function_body(code, func_name, body_builder):
+              pattern = re.compile(
+                  r"^[ \t]*(?:static\s+)?[a-zA-Z_][\w\s\*]*\b" + re.escape(func_name) + r"\s*\(([^)]*)\)\s*\{",
+                  re.M
+              )
+              m = pattern.search(code)
+              if not m:
+                  return code
+              brace_start = m.end() - 1
+              brace_end = find_matching_brace(code, brace_start)
+              if brace_end == -1:
+                  return code
+              raw_params = [p.strip() for p in m.group(1).split(",") if p.strip()]
+              param_names = []
+              for p in raw_params:
+                  nm = re.search(r"([a-zA-Z_]\w*)\s*$", p)
+                  param_names.append(nm.group(1) if nm else "")
+              new_body = body_builder(param_names)
+              if not new_body:
+                  return code
+              return code[:brace_start] + new_body + code[brace_end + 1:]
+
           def strip_decls_and_funcs_with_token(code, token):
               code = re.sub(
                   r"^[ \t]*[^\n{};]*\b" + re.escape(token) + r"\b[^\n{};]*;\s*\n?",
@@ -379,6 +401,11 @@ jobs:
           has_proc_ops = os.path.exists("include/linux/proc_fs.h") and ("struct proc_ops" in read_file("include/linux/proc_fs.h"))
           has_vdso_clock_mode = os.path.exists("include/linux/clocksource.h") and ("vdso_clock_mode" in read_file("include/linux/clocksource.h"))
           has_selinux_rcu_policy = os.path.exists("security/selinux/include/security.h") and bool(re.search(r"\bpolicy\s*;", read_file("security/selinux/include/security.h")))
+
+          policydb_h_txt = read_file("security/selinux/ss/policydb.h") if os.path.exists("security/selinux/ss/policydb.h") else ""
+          has_flex_type_val = "type_val_to_struct_array" in policydb_h_txt
+          has_attr_type_map = "attr_type_map_array" in policydb_h_txt
+          has_filename_trans_key = "struct filename_trans_key" in policydb_h_txt
 
           avc_h_txt = read_file("security/selinux/include/avc.h") if os.path.exists("security/selinux/include/avc.h") else ""
           sec_h_txt = read_file("security/selinux/include/security.h") if os.path.exists("security/selinux/include/security.h") else ""
@@ -491,6 +518,175 @@ jobs:
                                   src = strip_decls_and_funcs_with_token(src, "ksu_destroy_sepolicy")
                                   src = strip_decls_and_funcs_with_token(src, "ksu_set_original_types")
                                   src = strip_decls_and_funcs_with_token(src, "ksu_advance_original_types")
+
+                              if fn == "sepolicy.c":
+                                  if not has_filename_trans_key:
+                                      def build_add_filename_trans_414(params):
+                                          if len(params) < 6:
+                                              return ""
+                                          p_db, p_s, p_t, p_c, p_o, p_def = params[:6]
+                                          return (
+                                              "{\n"
+                                              "\tstruct type_datum *src, *tgt, *out;\n"
+                                              "\tstruct class_datum *cls;\n"
+                                              "\tstruct filename_trans key;\n"
+                                              "\tstruct filename_trans_datum *trans;\n"
+                                              "\tstruct filename_trans *new_key;\n\n"
+                                              f"\tsrc = hashtab_search({p_db}->p_types.table, {p_s});\n"
+                                              "\tif (!src) {\n"
+                                              f"\t\tpr_warn(\"source type %s does not exist\\n\", {p_s});\n"
+                                              "\t\treturn false;\n"
+                                              "\t}\n"
+                                              f"\ttgt = hashtab_search({p_db}->p_types.table, {p_t});\n"
+                                              "\tif (!tgt) {\n"
+                                              f"\t\tpr_warn(\"target type %s does not exist\\n\", {p_t});\n"
+                                              "\t\treturn false;\n"
+                                              "\t}\n"
+                                              f"\tcls = hashtab_search({p_db}->p_classes.table, {p_c});\n"
+                                              "\tif (!cls) {\n"
+                                              f"\t\tpr_warn(\"class %s does not exist\\n\", {p_c});\n"
+                                              "\t\treturn false;\n"
+                                              "\t}\n"
+                                              f"\tout = hashtab_search({p_db}->p_types.table, {p_def});\n"
+                                              "\tif (!out) {\n"
+                                              f"\t\tpr_warn(\"output type %s does not exist\\n\", {p_def});\n"
+                                              "\t\treturn false;\n"
+                                              "\t}\n\n"
+                                              "\tkey.stype = src->value;\n"
+                                              "\tkey.ttype = tgt->value;\n"
+                                              "\tkey.tclass = cls->value;\n"
+                                              f"\tkey.name = {p_o};\n\n"
+                                              f"\ttrans = hashtab_search({p_db}->filename_trans, &key);\n"
+                                              "\tif (trans) {\n"
+                                              "\t\ttrans->otype = out->value;\n"
+                                              "\t\treturn true;\n"
+                                              "\t}\n\n"
+                                              "\tnew_key = kzalloc(sizeof(*new_key), GFP_ATOMIC);\n"
+                                              "\tif (!new_key)\n"
+                                              "\t\treturn false;\n"
+                                              "\ttrans = kzalloc(sizeof(*trans), GFP_ATOMIC);\n"
+                                              "\tif (!trans) {\n"
+                                              "\t\tkfree(new_key);\n"
+                                              "\t\treturn false;\n"
+                                              "\t}\n"
+                                              "\tnew_key->stype = src->value;\n"
+                                              "\tnew_key->ttype = tgt->value;\n"
+                                              "\tnew_key->tclass = cls->value;\n"
+                                              f"\tnew_key->name = kstrdup({p_o}, GFP_ATOMIC);\n"
+                                              "\tif (!new_key->name) {\n"
+                                              "\t\tkfree(trans);\n"
+                                              "\t\tkfree(new_key);\n"
+                                              "\t\treturn false;\n"
+                                              "\t}\n"
+                                              "\ttrans->otype = out->value;\n"
+                                              f"\tif (hashtab_insert({p_db}->filename_trans, new_key, trans)) {{\n"
+                                              "\t\tkfree(new_key->name);\n"
+                                              "\t\tkfree(trans);\n"
+                                              "\t\tkfree(new_key);\n"
+                                              "\t\treturn false;\n"
+                                              "\t}\n"
+                                              f"\t{p_db}->filename_trans_count++;\n"
+                                              "\treturn true;\n"
+                                              "}"
+                                          )
+                                      src = replace_c_function_body(src, "add_filename_trans", build_add_filename_trans_414)
+
+                                  if has_flex_type_val:
+                                      if "linux/flex_array.h" not in src:
+                                          src = "#include <linux/flex_array.h>\n" + src
+
+                                      def build_add_type_414(params):
+                                          if len(params) < 2:
+                                              return ""
+                                          p_db, p_name = params[:2]
+                                          attr_expr = params[2] if len(params) >= 3 else "false"
+                                          return (
+                                              "{\n"
+                                              f"\tstruct type_datum *type = hashtab_search({p_db}->p_types.table, {p_name});\n"
+                                              "\tchar *key;\n"
+                                              "\tu32 value, i;\n"
+                                              "\tstruct flex_array *new_val_to_struct;\n"
+                                              "\tstruct flex_array *new_type_attr_map;\n"
+                                              "\tstruct ebitmap new_eb;\n\n"
+                                              "\tif (type) {\n"
+                                              f"\t\tpr_warn(\"Type %s already exists\\n\", {p_name});\n"
+                                              "\t\treturn true;\n"
+                                              "\t}\n\n"
+                                              f"\tvalue = ++{p_db}->p_types.nprim;\n"
+                                              "\ttype = kzalloc(sizeof(struct type_datum), GFP_ATOMIC);\n"
+                                              "\tif (!type)\n"
+                                              "\t\treturn false;\n\n"
+                                              "\ttype->primary = 1;\n"
+                                              "\ttype->value = value;\n"
+                                              f"\ttype->attribute = {attr_expr};\n\n"
+                                              f"\tkey = kstrdup({p_name}, GFP_ATOMIC);\n"
+                                              "\tif (!key) {\n"
+                                              "\t\tkfree(type);\n"
+                                              "\t\treturn false;\n"
+                                              "\t}\n\n"
+                                              f"\tif (hashtab_insert({p_db}->p_types.table, key, type)) {{\n"
+                                              "\t\tkfree(key);\n"
+                                              "\t\tkfree(type);\n"
+                                              "\t\treturn false;\n"
+                                              "\t}\n\n"
+                                              "\tnew_val_to_struct = flex_array_alloc(sizeof(struct type_datum *), value, GFP_ATOMIC);\n"
+                                              "\tif (!new_val_to_struct)\n"
+                                              "\t\treturn false;\n"
+                                              "\tif (flex_array_prealloc(new_val_to_struct, 0, value, GFP_ATOMIC)) {\n"
+                                              "\t\tflex_array_free(new_val_to_struct);\n"
+                                              "\t\treturn false;\n"
+                                              "\t}\n"
+                                              "\tfor (i = 0; i < value - 1; i++) {\n"
+                                              f"\t\tvoid *p = flex_array_get_ptr({p_db}->type_val_to_struct_array, i);\n"
+                                              "\t\tflex_array_put_ptr(new_val_to_struct, i, p, GFP_ATOMIC);\n"
+                                              "\t}\n"
+                                              "\tflex_array_put_ptr(new_val_to_struct, value - 1, type, GFP_ATOMIC);\n"
+                                              f"\tflex_array_free({p_db}->type_val_to_struct_array);\n"
+                                              f"\t{p_db}->type_val_to_struct_array = new_val_to_struct;\n\n"
+                                              "\tnew_type_attr_map = flex_array_alloc(sizeof(struct ebitmap), value, GFP_ATOMIC);\n"
+                                              "\tif (!new_type_attr_map)\n"
+                                              "\t\treturn false;\n"
+                                              "\tif (flex_array_prealloc(new_type_attr_map, 0, value, GFP_ATOMIC)) {\n"
+                                              "\t\tflex_array_free(new_type_attr_map);\n"
+                                              "\t\treturn false;\n"
+                                              "\t}\n"
+                                              "\tfor (i = 0; i < value - 1; i++) {\n"
+                                              f"\t\tstruct ebitmap *eb = flex_array_get({p_db}->type_attr_map_array, i);\n"
+                                              "\t\tif (eb)\n"
+                                              "\t\t\tflex_array_put(new_type_attr_map, i, eb, GFP_ATOMIC);\n"
+                                              "\t}\n"
+                                              "\tebitmap_init(&new_eb);\n"
+                                              "\tebitmap_set_bit(&new_eb, value - 1, 1);\n"
+                                              "\tflex_array_put(new_type_attr_map, value - 1, &new_eb, GFP_ATOMIC);\n"
+                                              f"\tflex_array_free({p_db}->type_attr_map_array);\n"
+                                              f"\t{p_db}->type_attr_map_array = new_type_attr_map;\n\n"
+                                              "\treturn true;\n"
+                                              "}"
+                                          )
+                                      src = replace_c_function_body(src, "add_type", build_add_type_414)
+
+                                      if not has_attr_type_map:
+                                          src = re.sub(
+                                              r"^[ \t]*[^;{}#]*\battr_type_map_array\b[^;{}#]*;\s*\n?",
+                                              "",
+                                              src,
+                                              flags=re.M
+                                          )
+                                      src = re.sub(
+                                          r"&\s*([a-zA-Z_]\w*)\s*->\s*type_attr_map_array\s*\[\s*([^\[\]]+)\s*\]",
+                                          r"((struct ebitmap *)flex_array_get(\1->type_attr_map_array, \2))",
+                                          src
+                                      )
+                                      src = re.sub(
+                                          r"\b([a-zA-Z_]\w*)\s*->\s*type_attr_map_array\s*\[\s*([^\[\]]+)\s*\]",
+                                          r"(*((struct ebitmap *)flex_array_get(\1->type_attr_map_array, \2)))",
+                                          src
+                                      )
+                                      src = re.sub(
+                                          r"\b([a-zA-Z_]\w*)\s*->\s*type_val_to_struct\s*\[\s*([^\[\]]+)\s*\]",
+                                          r"((struct type_datum *)flex_array_get_ptr(\1->type_val_to_struct_array, \2))",
+                                          src
+                                      )
 
                               if fn == "rules.c":
                                   notify_fn = (
