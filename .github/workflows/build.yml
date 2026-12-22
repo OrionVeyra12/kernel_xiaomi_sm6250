@@ -437,6 +437,66 @@ jobs:
                       pos_search = brace_end + 1
               return code
 
+          def stub_selinux_policy_in_file(code):
+              code = re.sub(
+                  r"^[ \t]*(?:extern\s+|static\s+)?[^\n{};]*\b(?:struct\s+selinux_policy|backup_sepolicy)\b[^\n{};]*;\s*\n?",
+                  "",
+                  code,
+                  flags=re.M
+              )
+              if "struct selinux_policy;" not in code:
+                  inc_matches = list(re.finditer(r"^\s*#include\s+[<\"][^>\"]+[>\"]", code, re.M))
+                  if inc_matches:
+                      last_inc = inc_matches[-1].end()
+                      code = code[:last_inc] + "\nstruct selinux_policy;\n" + code[last_inc:]
+                  else:
+                      code = "struct selinux_policy;\n" + code
+
+              sig_pat = re.compile(
+                  r"^[ \t]*((?:(?:static|inline|__init|__exit|__always_inline|noinline)\s+)*[a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\([^;{}]*\)\s*\{",
+                  re.M
+              )
+              pos_search = 0
+              bad_tokens = re.compile(
+                  r"\b(?:selinux_policy|backup_sepolicy|sidtab|policy_mutex|policydb_loaded_version)\b|selinux_state\s*\.\s*policy\b"
+              )
+              while True:
+                  m = sig_pat.search(code, pos_search)
+                  if not m:
+                      break
+                  ret_type = m.group(1).strip()
+                  fn_name = m.group(2).strip()
+                  if fn_name in ("if", "for", "while", "switch", "return", "sizeof", "typeof"):
+                      pos_search = m.end()
+                      continue
+                  brace_start = m.end() - 1
+                  brace_end = find_matching_brace(code, brace_start)
+                  if brace_end == -1:
+                      break
+                  full_fn = code[m.start():brace_end + 1]
+                  if bad_tokens.search(full_fn):
+                      clean_ret = re.sub(
+                          r"\b(?:static|inline|__init|__exit|__always_inline|noinline|const|volatile)\b",
+                          "",
+                          ret_type
+                      ).strip()
+                      if "*" in clean_ret:
+                          ret_stmt = "return NULL;"
+                      elif clean_ret == "void":
+                          ret_stmt = "return;"
+                      elif clean_ret == "bool":
+                          ret_stmt = "return false;"
+                      elif "init" in fn_name:
+                          ret_stmt = "return 0;"
+                      else:
+                          ret_stmt = "return -EOPNOTSUPP;"
+                      replacement = f"{{\n\t{ret_stmt}\n}}"
+                      code = code[:brace_start] + replacement + code[brace_end + 1:]
+                      pos_search = brace_start + len(replacement)
+                  else:
+                      pos_search = brace_end + 1
+              return code
+
           def stub_cache_functions(code):
               pattern = re.compile(
                   r"^[ \t]*(?:[a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\([^;{}]*\)\s*\{",
@@ -590,6 +650,8 @@ jobs:
                                   src = strip_decls_and_funcs_with_token(src, "ksu_destroy_sepolicy")
                                   src = strip_decls_and_funcs_with_token(src, "ksu_set_original_types")
                                   src = strip_decls_and_funcs_with_token(src, "ksu_advance_original_types")
+                              elif any(tok in src for tok in ("selinux_policy", "selinux_state.policy", "backup_sepolicy")):
+                                  src = stub_selinux_policy_in_file(src)
 
                               if fn == "sepolicy.c":
                                   if not has_filename_trans_key:
