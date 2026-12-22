@@ -1433,13 +1433,13 @@ jobs:
                           ksu_src += src + "\n"
 
           has_execveat_flag = "ksu_execveat_hook" in ksu_src
-          has_execveat_sucompat = "ksu_handle_execveat_sucompat" in ksu_src
-          has_faccessat = "ksu_handle_faccessat" in ksu_src
-          has_vfs_read_hook = "ksu_handle_vfs_read" in ksu_src
+          has_execveat_sucompat = bool(re.search(r"\bint\s+ksu_handle_execveat_sucompat\s*\(", ksu_src))
+          has_faccessat = bool(re.search(r"\bint\s+ksu_handle_faccessat\s*\(", ksu_src))
+          has_vfs_read_hook = bool(re.search(r"\bint\s+ksu_handle_vfs_read\s*\(", ksu_src))
           has_vfs_read_flag = "ksu_vfs_read_hook" in ksu_src
-          has_stat_hook = "ksu_handle_stat" in ksu_src
+          has_stat_hook = bool(re.search(r"\bint\s+ksu_handle_stat\s*\(", ksu_src))
           has_input_flag = "ksu_input_hook" in ksu_src
-          has_setresuid = "ksu_handle_setresuid" in ksu_src
+          has_setresuid = bool(re.search(r"\bint\s+ksu_handle_setresuid\s*\(", ksu_src))
 
           # 4. Suntikkan Manual Hook ke fs/*, drivers/input/input.c, dan kernel/sys.c
           exec_path = "fs/exec.c"
@@ -1638,59 +1638,58 @@ jobs:
               if ns_txt != ns_orig:
                   write_file(ns_path, ns_txt)
 
-          # 6. Tambahkan ksu_compat_414.c untuk simbol Linux 4.14 (__arm64_sys_*, seccomp_filter_release, weak hooks)
-          ksu_mk = os.path.realpath("drivers/kernelsu/Makefile")
-          if os.path.exists(ksu_mk):
-              ksu_real_dir = os.path.dirname(ksu_mk)
-              compat_c_path = os.path.join(ksu_real_dir, "ksu_compat_414.c")
-              write_file(
-                  compat_c_path,
-                  "#include <linux/compiler.h>\n"
-                  "#include <linux/types.h>\n"
-                  "#include <linux/fs.h>\n"
-                  "#include <linux/syscalls.h>\n"
-                  "#include <linux/seccomp.h>\n"
-                  "#include <linux/sched.h>\n"
-                  "#include <asm/ptrace.h>\n\n"
-                  "#ifndef CONFIG_ARCH_HAS_SYSCALL_WRAPPER\n"
-                  "long __arm64_sys_close(const struct pt_regs *regs)\n"
-                  "{\n"
-                  "\treturn sys_close((unsigned int)regs->regs[0]);\n"
-                  "}\n\n"
-                  "long __arm64_sys_unshare(const struct pt_regs *regs)\n"
-                  "{\n"
-                  "\treturn sys_unshare((unsigned long)regs->regs[0]);\n"
-                  "}\n\n"
-                  "long __arm64_sys_setns(const struct pt_regs *regs)\n"
-                  "{\n"
-                  "\treturn sys_setns((int)regs->regs[0], (int)regs->regs[1]);\n"
-                  "}\n"
-                  "#endif\n\n"
-                  "void seccomp_filter_release(struct task_struct *tsk)\n"
-                  "{\n"
-                  "#ifdef CONFIG_SECCOMP_FILTER\n"
-                  "\tput_seccomp_filter(tsk);\n"
-                  "\ttsk->seccomp.filter = NULL;\n"
-                  "#endif\n"
-                  "}\n\n"
-                  "__weak int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags)\n"
-                  "{\n"
-                  "\treturn 0;\n"
-                  "}\n\n"
-                  "__weak int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos)\n"
-                  "{\n"
-                  "\treturn 0;\n"
-                  "}\n\n"
-                  "__weak int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags)\n"
-                  "{\n"
-                  "\treturn 0;\n"
-                  "}\n"
-              )
-              mk_txt = read_file(ksu_mk)
-              if "ksu_compat_414.o" not in mk_txt:
-                  mk_txt += "\nobj-$(CONFIG_KSU) += ksu_compat_414.o\n"
-                  write_file(ksu_mk, mk_txt)
-              print("Added ksu_compat_414.c to drivers/kernelsu/Makefile")
+          # 6. Tambahkan kernel/ksu_compat_414.c ke kernel/Makefile agar pasti ter-compile ke vmlinux
+          compat_c_path = "kernel/ksu_compat_414.c"
+          write_file(
+              compat_c_path,
+              "#include <linux/compiler.h>\n"
+              "#include <linux/types.h>\n"
+              "#include <linux/fs.h>\n"
+              "#include <linux/syscalls.h>\n"
+              "#include <linux/seccomp.h>\n"
+              "#include <linux/sched.h>\n"
+              "#include <asm/ptrace.h>\n\n"
+              "#ifndef CONFIG_ARCH_HAS_SYSCALL_WRAPPER\n"
+              "long __arm64_sys_close(const struct pt_regs *regs)\n"
+              "{\n"
+              "\treturn sys_close((unsigned int)regs->regs[0]);\n"
+              "}\n\n"
+              "long __arm64_sys_unshare(const struct pt_regs *regs)\n"
+              "{\n"
+              "\treturn sys_unshare((unsigned long)regs->regs[0]);\n"
+              "}\n\n"
+              "long __arm64_sys_setns(const struct pt_regs *regs)\n"
+              "{\n"
+              "\treturn sys_setns((int)regs->regs[0], (int)regs->regs[1]);\n"
+              "}\n"
+              "#endif\n\n"
+              "void seccomp_filter_release(struct task_struct *tsk)\n"
+              "{\n"
+              "#ifdef CONFIG_SECCOMP_FILTER\n"
+              "\tput_seccomp_filter(tsk);\n"
+              "\ttsk->seccomp.filter = NULL;\n"
+              "#endif\n"
+              "}\n\n"
+              "__weak int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags)\n"
+              "{\n"
+              "\treturn 0;\n"
+              "}\n\n"
+              "__weak int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos)\n"
+              "{\n"
+              "\treturn 0;\n"
+              "}\n\n"
+              "__weak int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags)\n"
+              "{\n"
+              "\treturn 0;\n"
+              "}\n"
+          )
+          kmk_path = "kernel/Makefile"
+          if os.path.exists(kmk_path):
+              kmk_txt = read_file(kmk_path)
+              if "ksu_compat_414.o" not in kmk_txt:
+                  kmk_txt += "\nobj-$(CONFIG_KSU) += ksu_compat_414.o\n"
+                  write_file(kmk_path, kmk_txt)
+                  print("Added ksu_compat_414.o to kernel/Makefile")
           EOF
 
       - name: Patch Makefile.build & lib-ksyms for ThinLTO
