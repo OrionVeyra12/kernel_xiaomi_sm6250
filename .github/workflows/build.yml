@@ -21,30 +21,20 @@ jobs:
       - name: Install Dependencies & SDClang 14.1.5
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git libncurses5 libssl-dev libelf-dev python3 zip zstd \
-            lld llvm gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
-
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libncurses5 libssl-dev libelf-dev python3 zip zstd lld llvm gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
           for i in 1 2 3; do
             rm -rf "$HOME/sdclang"
             git clone --depth=1 -b 14 https://github.com/ZyCromerZ/SDClang "$HOME/sdclang" && break
             sleep 5
           done
-
           CLANG_BIN=$(dirname "$(find "$HOME/sdclang" -type f -name clang | head -n 1)")
-          if [ -z "$CLANG_BIN" ] || [ ! -x "$CLANG_BIN/clang" ]; then
-            echo "Error: Binary SDClang 14.1.5 tidak ditemukan di $HOME/sdclang"
-            exit 1
-          fi
-
+          [ -x "$CLANG_BIN/clang" ] || { echo "Error: SDClang 14.1.5 tidak ditemukan"; exit 1; }
           echo "$CLANG_BIN" >> $GITHUB_PATH
           export PATH="$CLANG_BIN:$PATH"
-
-          echo "=== Verified Toolchain ==="
-          which clang
           clang --version | head -n 2
           ld.lld --version | head -n 1
 
-      - name: Setup SukiSU Nova & Inject Manual Hooks (Linux 4.14)
+      - name: Setup SukiSU Nova & Linux 4.14 Compat
         run: |
           git config --global http.version HTTP/1.1
           git config --global http.postBuffer 524288000
@@ -53,1115 +43,574 @@ jobs:
             curl -fsSL "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s nongki && break
             sleep 5
           done
-
-          if [ ! -f drivers/kernelsu/Kconfig ]; then
-            echo "Error: drivers/kernelsu/Kconfig tidak ditemukan setelah setup.sh!"
-            exit 1
-          fi
+          [ -f drivers/kernelsu/Kconfig ] || { echo "Error: drivers/kernelsu/Kconfig tidak ditemukan"; exit 1; }
 
           python3 - << 'EOF'
           import os, re
 
-          def read_file(path):
-              with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                  return f.read()
+          def rd(p):
+              with open(p, "r", encoding="utf-8", errors="ignore") as f: return f.read()
+          def wr(p, s):
+              with open(p, "w", encoding="utf-8") as f: f.write(s)
 
-          def write_file(path, content):
-              with open(path, "w", encoding="utf-8") as f:
-                  f.write(content)
-
-          # 0. Buat header compat Linux 4.14 (pgtable.h, minmax.h, overflow.h, uapi/linux/mount.h, include/vdso/*)
-          pgt_h = "include/linux/pgtable.h"
-          if not os.path.exists(pgt_h):
-              write_file(
-                  pgt_h,
-                  "#ifndef _LINUX_PGTABLE_H\n"
-                  "#define _LINUX_PGTABLE_H\n\n"
-                  "#include <linux/mm.h>\n"
-                  "#include <asm/pgtable.h>\n\n"
-                  "#ifndef __pte_to_phys\n"
-                  "#define __pte_to_phys(pte) ((phys_addr_t)pte_pfn(pte) << PAGE_SHIFT)\n"
-                  "#endif\n\n"
-                  "#endif\n"
-              )
-              print("Created include/linux/pgtable.h compat header for Linux 4.14")
-
-          minmax_h = "include/linux/minmax.h"
-          if not os.path.exists(minmax_h):
-              write_file(
-                  minmax_h,
-                  "#ifndef _LINUX_MINMAX_H\n"
-                  "#define _LINUX_MINMAX_H\n\n"
-                  "#include <linux/kernel.h>\n"
-                  "#include <linux/types.h>\n"
-                  "#include <linux/bug.h>\n\n"
-                  "#ifndef min3\n"
-                  "#define min3(x, y, z) min((typeof(x))min(x, y), z)\n"
-                  "#endif\n\n"
-                  "#ifndef max3\n"
-                  "#define max3(x, y, z) max((typeof(x))max(x, y), z)\n"
-                  "#endif\n\n"
-                  "#ifndef min_not_zero\n"
-                  "#define min_not_zero(x, y) ({ \\\n"
-                  "\ttypeof(x) __x = (x); \\\n"
-                  "\ttypeof(y) __y = (y); \\\n"
-                  "\t__x == 0 ? __y : ((__y == 0) ? __x : min(__x, __y)); })\n"
-                  "#endif\n\n"
-                  "#ifndef in_range\n"
-                  "#define in_range(val, start, len) ((val) >= (start) && (val) - (start) < (len))\n"
-                  "#endif\n\n"
-                  "#endif\n"
-              )
-              print("Created include/linux/minmax.h compat header for Linux 4.14")
-
-          overflow_h = "include/linux/overflow.h"
-          if not os.path.exists(overflow_h):
-              write_file(
-                  overflow_h,
-                  "#ifndef _LINUX_OVERFLOW_H\n"
-                  "#define _LINUX_OVERFLOW_H\n\n"
-                  "#include <linux/compiler.h>\n"
-                  "#include <linux/types.h>\n"
-                  "#include <linux/limits.h>\n\n"
-                  "#define check_add_overflow(a, b, d) __builtin_add_overflow(a, b, d)\n"
-                  "#define check_sub_overflow(a, b, d) __builtin_sub_overflow(a, b, d)\n"
-                  "#define check_mul_overflow(a, b, d) __builtin_mul_overflow(a, b, d)\n\n"
-                  "static inline size_t __must_check array_size(size_t a, size_t b)\n"
-                  "{\n"
-                  "\tsize_t bytes;\n"
-                  "\tif (check_mul_overflow(a, b, &bytes))\n"
-                  "\t\treturn SIZE_MAX;\n"
-                  "\treturn bytes;\n"
-                  "}\n\n"
-                  "static inline size_t __must_check array3_size(size_t a, size_t b, size_t c)\n"
-                  "{\n"
-                  "\tsize_t bytes;\n"
-                  "\tif (check_mul_overflow(a, b, &bytes))\n"
-                  "\t\treturn SIZE_MAX;\n"
-                  "\tif (check_mul_overflow(bytes, c, &bytes))\n"
-                  "\t\treturn SIZE_MAX;\n"
-                  "\treturn bytes;\n"
-                  "}\n\n"
-                  "#define struct_size(p, member, count) ({ \\\n"
-                  "\tsize_t __sz = sizeof(*(p)); \\\n"
-                  "\tsize_t __arr = array_size(count, sizeof(*(p)->member)); \\\n"
-                  "\tsize_t __tot; \\\n"
-                  "\tcheck_add_overflow(__sz, __arr, &__tot) ? SIZE_MAX : __tot; \\\n"
-                  "})\n\n"
-                  "#endif\n"
-              )
-              print("Created include/linux/overflow.h compat header for Linux 4.14")
-
-          uapi_mnt_h = "include/uapi/linux/mount.h"
-          if not os.path.exists(uapi_mnt_h):
-              write_file(
-                  uapi_mnt_h,
-                  "#ifndef _UAPI_LINUX_MOUNT_H\n"
-                  "#define _UAPI_LINUX_MOUNT_H\n\n"
-                  "#include <linux/types.h>\n"
-                  "#include <uapi/linux/fs.h>\n\n"
-                  "#ifndef MNT_FORCE\n"
-                  "#define MNT_FORCE 0x00000001\n"
-                  "#define MNT_DETACH 0x00000002\n"
-                  "#define MNT_EXPIRE 0x00000004\n"
-                  "#define UMOUNT_NOFOLLOW 0x00000008\n"
-                  "#endif\n\n"
-                  "#endif\n"
-              )
-              print("Created include/uapi/linux/mount.h compat header for Linux 4.14")
-
-          vdso_headers = {
-              "limits.h": (
-                  "#ifndef __VDSO_LIMITS_H\n"
-                  "#define __VDSO_LIMITS_H\n\n"
-                  "#include <uapi/linux/limits.h>\n"
-                  "#include <linux/kernel.h>\n\n"
-                  "#endif\n"
-              ),
-              "clocksource.h": (
-                  "#ifndef __VDSO_CLOCKSOURCE_H\n"
-                  "#define __VDSO_CLOCKSOURCE_H\n\n"
-                  "#include <vdso/limits.h>\n\n"
-                  "enum vdso_clock_mode {\n"
-                  "\tVDSO_CLOCKMODE_NONE,\n"
-                  "\tVDSO_CLOCKMODE_ARCHTIMER,\n"
-                  "};\n\n"
-                  "#endif\n"
-              ),
-              "datapage.h": (
-                  "#ifndef _VDSO_DATAPAGE_H\n"
-                  "#define _VDSO_DATAPAGE_H\n\n"
-                  "#include <linux/types.h>\n"
-                  "#include <vdso/clocksource.h>\n"
-                  + ("#include <asm/vdso_datapage.h>\n" if os.path.exists("arch/arm64/include/asm/vdso_datapage.h") else "")
-                  + "\n#endif\n"
-              ),
-              "helpers.h": (
-                  "#ifndef __VDSO_HELPERS_H\n"
-                  "#define __VDSO_HELPERS_H\n\n"
-                  "#include <asm/barrier.h>\n\n"
-                  "#endif\n"
-              ),
-              "processor.h": (
-                  "#ifndef __VDSO_PROCESSOR_H\n"
-                  "#define __VDSO_PROCESSOR_H\n\n"
-                  "#include <asm/processor.h>\n\n"
-                  "#endif\n"
-              ),
-              "math64.h": (
-                  "#ifndef __VDSO_MATH64_H\n"
-                  "#define __VDSO_MATH64_H\n\n"
-                  "#include <linux/math64.h>\n\n"
-                  "#endif\n"
-              ),
-              "time32.h": (
-                  "#ifndef __VDSO_TIME32_H\n"
-                  "#define __VDSO_TIME32_H\n\n"
-                  "#include <linux/types.h>\n\n"
-                  "#endif\n"
-              ),
-              "time64.h": (
-                  "#ifndef __VDSO_TIME64_H\n"
-                  "#define __VDSO_TIME64_H\n\n"
-                  "#include <linux/time64.h>\n\n"
-                  "#endif\n"
-              ),
-              "time.h": (
-                  "#ifndef __VDSO_TIME_H\n"
-                  "#define __VDSO_TIME_H\n\n"
-                  "#include <linux/time.h>\n"
-                  "#include <vdso/time32.h>\n"
-                  "#include <vdso/time64.h>\n\n"
-                  "#endif\n"
-              ),
-              "vsyscall.h": (
-                  "#ifndef __VDSO_VSYSCALL_H\n"
-                  "#define __VDSO_VSYSCALL_H\n\n"
-                  "#include <vdso/datapage.h>\n\n"
-                  "#endif\n"
-              ),
+          compat_files = {
+              "include/linux/pgtable.h": "#ifndef _LINUX_PGTABLE_H\n#define _LINUX_PGTABLE_H\n#include <linux/mm.h>\n#include <asm/pgtable.h>\n#ifndef __pte_to_phys\n#define __pte_to_phys(pte) ((phys_addr_t)pte_pfn(pte) << PAGE_SHIFT)\n#endif\n#endif\n",
+              "include/linux/minmax.h": "#ifndef _LINUX_MINMAX_H\n#define _LINUX_MINMAX_H\n#include <linux/kernel.h>\n#include <linux/types.h>\n#include <linux/bug.h>\n#ifndef min3\n#define min3(x,y,z) min((typeof(x))min(x,y),z)\n#endif\n#ifndef max3\n#define max3(x,y,z) max((typeof(x))max(x,y),z)\n#endif\n#ifndef min_not_zero\n#define min_not_zero(x,y) ({ typeof(x) __x=(x); typeof(y) __y=(y); __x==0?__y:((__y==0)?__x:min(__x,__y)); })\n#endif\n#ifndef in_range\n#define in_range(v,s,l) ((v)>=(s)&&(v)-(s)<(l))\n#endif\n#endif\n",
+              "include/linux/overflow.h": "#ifndef _LINUX_OVERFLOW_H\n#define _LINUX_OVERFLOW_H\n#include <linux/compiler.h>\n#include <linux/types.h>\n#include <linux/limits.h>\n#define check_add_overflow(a,b,d) __builtin_add_overflow(a,b,d)\n#define check_sub_overflow(a,b,d) __builtin_sub_overflow(a,b,d)\n#define check_mul_overflow(a,b,d) __builtin_mul_overflow(a,b,d)\nstatic inline size_t __must_check array_size(size_t a,size_t b){size_t r;return check_mul_overflow(a,b,&r)?SIZE_MAX:r;}\nstatic inline size_t __must_check array3_size(size_t a,size_t b,size_t c){size_t r;return (check_mul_overflow(a,b,&r)||check_mul_overflow(r,c,&r))?SIZE_MAX:r;}\n#define struct_size(p,m,c) ({size_t __s=sizeof(*(p)),__a=array_size(c,sizeof(*(p)->m)),__t;check_add_overflow(__s,__a,&__t)?SIZE_MAX:__t;})\n#endif\n",
+              "include/uapi/linux/mount.h": "#ifndef _UAPI_LINUX_MOUNT_H\n#define _UAPI_LINUX_MOUNT_H\n#include <linux/types.h>\n#include <uapi/linux/fs.h>\n#ifndef MNT_FORCE\n#define MNT_FORCE 1\n#define MNT_DETACH 2\n#define MNT_EXPIRE 4\n#define UMOUNT_NOFOLLOW 8\n#endif\n#endif\n",
+              "include/vdso/limits.h": "#ifndef __VDSO_LIMITS_H\n#define __VDSO_LIMITS_H\n#include <uapi/linux/limits.h>\n#include <linux/kernel.h>\n#endif\n",
+              "include/vdso/clocksource.h": "#ifndef __VDSO_CLOCKSOURCE_H\n#define __VDSO_CLOCKSOURCE_H\n#include <vdso/limits.h>\nenum vdso_clock_mode{VDSO_CLOCKMODE_NONE,VDSO_CLOCKMODE_ARCHTIMER};\n#endif\n",
+              "include/vdso/datapage.h": "#ifndef _VDSO_DATAPAGE_H\n#define _VDSO_DATAPAGE_H\n#include <linux/types.h>\n#include <vdso/clocksource.h>\n" + ("#include <asm/vdso_datapage.h>\n" if os.path.exists("arch/arm64/include/asm/vdso_datapage.h") else "") + "#endif\n",
+              "include/vdso/helpers.h": "#ifndef __VDSO_HELPERS_H\n#define __VDSO_HELPERS_H\n#include <asm/barrier.h>\n#endif\n",
+              "include/vdso/processor.h": "#ifndef __VDSO_PROCESSOR_H\n#define __VDSO_PROCESSOR_H\n#include <asm/processor.h>\n#endif\n",
+              "include/vdso/math64.h": "#ifndef __VDSO_MATH64_H\n#define __VDSO_MATH64_H\n#include <linux/math64.h>\n#endif\n",
+              "include/vdso/time32.h": "#ifndef __VDSO_TIME32_H\n#define __VDSO_TIME32_H\n#include <linux/types.h>\n#endif\n",
+              "include/vdso/time64.h": "#ifndef __VDSO_TIME64_H\n#define __VDSO_TIME64_H\n#include <linux/time64.h>\n#endif\n",
+              "include/vdso/time.h": "#ifndef __VDSO_TIME_H\n#define __VDSO_TIME_H\n#include <linux/time.h>\n#include <vdso/time32.h>\n#include <vdso/time64.h>\n#endif\n",
+              "include/vdso/vsyscall.h": "#ifndef __VDSO_VSYSCALL_H\n#define __VDSO_VSYSCALL_H\n#include <vdso/datapage.h>\n#endif\n",
           }
           os.makedirs("include/vdso", exist_ok=True)
-          for vh_name, vh_body in vdso_headers.items():
-              vh_path = os.path.join("include/vdso", vh_name)
-              if not os.path.exists(vh_path):
-                  write_file(vh_path, vh_body)
-                  print(f"Created {vh_path} compat header for Linux 4.14")
+          for p, body in compat_files.items():
+              if not os.path.exists(p): wr(p, body)
 
-          # 1. Pastikan drivers/Kconfig & drivers/Makefile terhubung ke drivers/kernelsu
-          dk = "drivers/Kconfig"
-          if os.path.exists(dk):
-              dkt = read_file(dk)
-              if "drivers/kernelsu/Kconfig" not in dkt:
-                  if "\nendmenu" in dkt:
-                      dkt = dkt.replace("\nendmenu", '\nsource "drivers/kernelsu/Kconfig"\nendmenu', 1)
-                  else:
-                      dkt += '\nsource "drivers/kernelsu/Kconfig"\n'
-                  write_file(dk, dkt)
-                  print("Linked drivers/kernelsu/Kconfig into drivers/Kconfig")
+          if os.path.exists("drivers/Kconfig"):
+              t = rd("drivers/Kconfig")
+              if "drivers/kernelsu/Kconfig" not in t:
+                  wr("drivers/Kconfig", t.replace("\nendmenu", '\nsource "drivers/kernelsu/Kconfig"\nendmenu', 1) if "\nendmenu" in t else t + '\nsource "drivers/kernelsu/Kconfig"\n')
+          if os.path.exists("drivers/Makefile") and "kernelsu" not in rd("drivers/Makefile"):
+              wr("drivers/Makefile", rd("drivers/Makefile") + "\nobj-$(CONFIG_KSU) += kernelsu/\n")
 
-          dm = "drivers/Makefile"
-          if os.path.exists(dm):
-              dmt = read_file(dm)
-              if "kernelsu" not in dmt:
-                  dmt += "\nobj-$(CONFIG_KSU) += kernelsu/\n"
-                  write_file(dm, dmt)
-                  print("Linked kernelsu into drivers/Makefile")
-
-          # 2. Paksa default choice di Kconfig ke Manual Hook jika memakai choice
           ksu_kc = os.path.realpath("drivers/kernelsu/Kconfig")
-          ktxt = read_file(ksu_kc)
-          manual_syms = re.findall(r"^\s*config\s+(KSU_[A-Z0-9_]*MANUAL[A-Z0-9_]*)", ktxt, re.M)
-          if manual_syms and "choice" in ktxt:
-              m_sym = manual_syms[0]
-              ktxt_new = re.sub(r"(^\s*default\s+)KSU_[A-Z0-9_]*(?:HOOK|KPROBE|SYSCALL)[A-Z0-9_]*", rf"\g<1>{m_sym}", ktxt, flags=re.M)
-              if ktxt != ktxt_new:
-                  write_file(ksu_kc, ktxt_new)
-                  print(f"Set default Kconfig hook choice to {m_sym}")
+          ktxt = rd(ksu_kc)
+          msyms = re.findall(r"^\s*config\s+(KSU_[A-Z0-9_]*MANUAL[A-Z0-9_]*)", ktxt, re.M)
+          if msyms and "choice" in ktxt:
+              wr(ksu_kc, re.sub(r"(^\s*default\s+)KSU_[A-Z0-9_]*(?:HOOK|KPROBE|SYSCALL)[A-Z0-9_]*", rf"\g<1>{msyms[0]}", ktxt, flags=re.M))
 
-          def patch_access_ok_2args(code):
-              pat = re.compile(r"\baccess_ok\s*\(")
-              pos = 0
-              while True:
-                  m = pat.search(code, pos)
-                  if not m:
-                      break
-                  open_paren = m.end() - 1
-                  depth = 0
-                  i = open_paren
-                  comma_positions = []
-                  in_str = None
-                  while i < len(code):
-                      ch = code[i]
-                      if in_str:
-                          if ch == "\\" and i + 1 < len(code):
-                              i += 2
-                              continue
-                          if ch == in_str:
-                              in_str = None
-                      else:
-                          if ch in ('"', "'"):
-                              in_str = ch
-                          elif ch == "(":
-                              depth += 1
-                          elif ch == ")":
-                              depth -= 1
-                              if depth == 0:
-                                  break
-                          elif ch == "," and depth == 1:
-                              comma_positions.append(i)
-                      i += 1
-                  if i < len(code) and depth == 0 and len(comma_positions) == 1:
-                      inner = code[open_paren + 1:i]
-                      repl = f"access_ok(VERIFY_READ, {inner})"
-                      code = code[:m.start()] + repl + code[i + 1:]
-                      pos = m.start() + len(repl)
-                  else:
-                      pos = m.end()
-              return code
-
-          def find_matching_brace(text, open_pos):
-              depth = 0
-              pos = open_pos
-              while pos < len(text):
-                  ch = text[pos]
-                  if ch == "{":
-                      depth += 1
-                  elif ch == "}":
-                      depth -= 1
-                      if depth == 0:
-                          return pos
-                  pos += 1
+          def find_brace(s, i):
+              d = 0
+              while i < len(s):
+                  if s[i] == "{": d += 1
+                  elif s[i] == "}":
+                      d -= 1
+                      if d == 0: return i
+                  i += 1
               return -1
 
-          def skip_stmt_or_block(text, start_pos):
-              pos = start_pos
-              while pos < len(text) and text[pos] in " \t\r\n":
-                  pos += 1
-              if pos < len(text) and text[pos] == "{":
-                  b_end = find_matching_brace(text, pos)
-                  if b_end == -1:
-                      return len(text)
-                  end_del = b_end + 1
+          def skip_blk(s, i):
+              while i < len(s) and s[i] in " \t\r\n": i += 1
+              if i < len(s) and s[i] == "{":
+                  b = find_brace(s, i)
+                  end = len(s) if b == -1 else b + 1
               else:
-                  s_end = text.find(";", pos)
-                  if s_end == -1:
-                      return len(text)
-                  end_del = s_end + 1
-              chk = end_del
-              while chk < len(text) and text[chk] in " \t\r\n":
-                  chk += 1
-              if re.match(r"else\b", text[chk:]):
-                  chk += 4
-                  while chk < len(text) and text[chk] in " \t\r\n":
-                      chk += 1
-                  if re.match(r"if\s*\(", text[chk:]):
-                      p_pos = text.find("(", chk)
-                      p_depth = 0
-                      while p_pos < len(text):
-                          if text[p_pos] == "(":
-                              p_depth += 1
-                          elif text[p_pos] == ")":
-                              p_depth -= 1
-                              if p_depth == 0:
-                                  break
-                          p_pos += 1
-                      return skip_stmt_or_block(text, p_pos + 1)
-                  return skip_stmt_or_block(text, chk)
-              return end_del
+                  sc = s.find(";", i)
+                  end = len(s) if sc == -1 else sc + 1
+              c = end
+              while c < len(s) and s[c] in " \t\r\n": c += 1
+              if re.match(r"else\b", s[c:]):
+                  c += 4
+                  while c < len(s) and s[c] in " \t\r\n": c += 1
+                  if re.match(r"if\s*\(", s[c:]):
+                      p, pd = s.find("(", c), 0
+                      while p < len(s):
+                          if s[p] == "(": pd += 1
+                          elif s[p] == ")":
+                              pd -= 1
+                              if pd == 0: break
+                          p += 1
+                      return skip_blk(s, p + 1)
+                  return skip_blk(s, c)
+              return end
 
-          def strip_if_blocks_matching(code, cond_regex):
-              if_pat = re.compile(r"\bif\s*\(")
-              pos_search = 0
+          def strip_ifs(s, rx):
+              pat, pos = re.compile(r"\bif\s*\("), 0
               while True:
-                  m = if_pat.search(code, pos_search)
-                  if not m:
-                      break
-                  p_depth = 0
-                  p_pos = code.find("(", m.start())
-                  while p_pos < len(code):
-                      if code[p_pos] == "(":
-                          p_depth += 1
-                      elif code[p_pos] == ")":
-                          p_depth -= 1
-                          if p_depth == 0:
-                              break
-                      p_pos += 1
-                  cond_str = code[m.end():p_pos]
-                  if re.search(cond_regex, cond_str):
-                      line_start = code.rfind("\n", 0, m.start()) + 1
-                      end_del = skip_stmt_or_block(code, p_pos + 1)
-                      if end_del < len(code) and code[end_del] == "\n":
-                          end_del += 1
-                      code = code[:line_start] + code[end_del:]
-                      pos_search = line_start
+                  m = pat.search(s, pos)
+                  if not m: break
+                  pd, p = 0, s.find("(", m.start())
+                  while p < len(s):
+                      if s[p] == "(": pd += 1
+                      elif s[p] == ")":
+                          pd -= 1
+                          if pd == 0: break
+                      p += 1
+                  if re.search(rx, s[m.end():p]):
+                      ls = s.rfind("\n", 0, m.start()) + 1
+                      ed = skip_blk(s, p + 1)
+                      if ed < len(s) and s[ed] == "\n": ed += 1
+                      s, pos = s[:ls] + s[ed:], ls
                   else:
-                      pos_search = p_pos + 1
-              return code
+                      pos = p + 1
+              return s
 
-          def strip_c_functions(code, func_names):
-              pattern = re.compile(
-                  r"^[ \t]*static[^{;]*\b(?:" + "|".join(func_names) + r")\s*\(",
-                  re.M
-              )
+          def strip_fns(s, names):
+              pat = re.compile(r"^[ \t]*static[^{;]*\b(?:" + "|".join(names) + r")\s*\(", re.M)
               while True:
-                  m = pattern.search(code)
-                  if not m:
-                      break
-                  brace_start = code.find("{", m.end())
-                  if brace_start == -1:
-                      break
-                  brace_end = find_matching_brace(code, brace_start)
-                  if brace_end == -1:
-                      break
-                  end_pos = brace_end + 1
-                  if end_pos < len(code) and code[end_pos] == "\n":
-                      end_pos += 1
-                  code = code[:m.start()] + code[end_pos:]
-              return code
+                  m = pat.search(s)
+                  if not m: break
+                  bs = s.find("{", m.end())
+                  be = find_brace(s, bs) if bs != -1 else -1
+                  if be == -1: break
+                  ep = be + 1 + (1 if be + 1 < len(s) and s[be + 1] == "\n" else 0)
+                  s = s[:m.start()] + s[ep:]
+              return s
 
-          def replace_c_function_body(code, func_name, body_builder):
-              pattern = re.compile(
-                  r"^[ \t]*(?:static\s+)?[a-zA-Z_][\w\s\*]*\b" + re.escape(func_name) + r"\s*\(([^)]*)\)\s*\{",
-                  re.M
-              )
-              m = pattern.search(code)
-              if not m:
-                  return code
-              brace_start = m.end() - 1
-              brace_end = find_matching_brace(code, brace_start)
-              if brace_end == -1:
-                  return code
-              raw_params = [p.strip() for p in m.group(1).split(",") if p.strip()]
-              param_names = []
-              for p in raw_params:
-                  nm = re.search(r"([a-zA-Z_]\w*)\s*$", p)
-                  param_names.append(nm.group(1) if nm else "")
-              new_body = body_builder(param_names)
-              if not new_body:
-                  return code
-              return code[:brace_start] + new_body + code[brace_end + 1:]
+          def repl_fn_body(s, fn, builder):
+              m = re.search(r"^[ \t]*(?:static\s+)?[a-zA-Z_][\w\s\*]*\b" + re.escape(fn) + r"\s*\(([^)]*)\)\s*\{", s, re.M)
+              if not m: return s
+              bs = m.end() - 1
+              be = find_brace(s, bs)
+              if be == -1: return s
+              params = [re.search(r"([a-zA-Z_]\w*)\s*$", p.strip()).group(1) if re.search(r"([a-zA-Z_]\w*)\s*$", p.strip()) else "" for p in m.group(1).split(",") if p.strip()]
+              nb = builder(params)
+              return s[:bs] + nb + s[be + 1:] if nb else s
 
-          def strip_decls_and_funcs_with_token(code, token):
-              code = re.sub(
-                  r"^[ \t]*[^\n{};]*\b" + re.escape(token) + r"\b[^\n{};]*;\s*\n?",
-                  "",
-                  code,
-                  flags=re.M
-              )
-              sig_pat = re.compile(r"^[a-zA-Z_][\w\s\*]*\(", re.M)
-              pos_search = 0
+          def strip_tok(s, tok):
+              s = re.sub(r"^[ \t]*[^\n{};]*\b" + re.escape(tok) + r"\b[^\n{};]*;\s*\n?", "", s, flags=re.M)
+              pat, pos = re.compile(r"^[a-zA-Z_][\w\s\*]*\(", re.M), 0
               while True:
-                  m = sig_pat.search(code, pos_search)
-                  if not m:
-                      break
-                  tok_check = code[m.start():m.end()]
-                  if re.match(r"^(?:if|for|while|switch|return|sizeof|typeof)\b", tok_check):
-                      pos_search = m.end()
+                  m = pat.search(s, pos)
+                  if not m: break
+                  if re.match(r"^(?:if|for|while|switch|return|sizeof|typeof)\b", s[m.start():m.end()]):
+                      pos = m.end(); continue
+                  sc, bs = s.find(";", m.end()), s.find("{", m.end())
+                  if sc != -1 and (bs == -1 or sc < bs):
+                      if re.search(rf"\b{re.escape(tok)}\b", s[m.start():sc+1]):
+                          ep = sc + 1 + (1 if sc + 1 < len(s) and s[sc + 1] == "\n" else 0)
+                          s, pos = s[:m.start()] + s[ep:], m.start()
+                      else: pos = sc + 1
                       continue
-                  semi_pos = code.find(";", m.end())
-                  brace_start = code.find("{", m.end())
-                  if semi_pos != -1 and (brace_start == -1 or semi_pos < brace_start):
-                      header = code[m.start():semi_pos + 1]
-                      if re.search(rf"\b{re.escape(token)}\b", header):
-                          end_pos = semi_pos + 1
-                          if end_pos < len(code) and code[end_pos] == "\n":
-                              end_pos += 1
-                          code = code[:m.start()] + code[end_pos:]
-                          pos_search = m.start()
+                  if bs == -1: break
+                  be = find_brace(s, bs)
+                  if be == -1: break
+                  if re.search(rf"\b{re.escape(tok)}\b", s[m.start():bs]):
+                      ep = be + 1 + (1 if be + 1 < len(s) and s[be + 1] == "\n" else 0)
+                      s, pos = s[:m.start()] + s[ep:], m.start()
+                  else: pos = be + 1
+              return s
+
+          def stub_selinux_file(s):
+              s = re.sub(r"^[ \t]*(?:extern\s+|static\s+)?[^\n{};]*\b(?:struct\s+selinux_policy|backup_sepolicy)\b[^\n{};]*;\s*\n?", "", s, flags=re.M)
+              if "struct selinux_policy;" not in s:
+                  s = "struct selinux_policy;\n" + s
+              pat, pos = re.compile(r"^[ \t]*((?:(?:static|inline|__init|__exit|__always_inline|noinline|__maybe_unused|__cold)\s+)*[a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\([^;{}]*\)\s*\{", re.M), 0
+              bad = re.compile(r"\b(?:selinux_policy|backup_sepolicy|sidtab|policy_mutex|policydb_loaded_version|status_lock|status_page)\b|selinux_state\s*\.\s*policy\b")
+              while True:
+                  m = pat.search(s, pos)
+                  if not m: break
+                  rt, fn = m.group(1).strip(), m.group(2).strip()
+                  if fn in ("if","for","while","switch","return","sizeof","typeof"): pos = m.end(); continue
+                  bs = m.end() - 1
+                  be = find_brace(s, bs)
+                  if be == -1: break
+                  if bad.search(s[m.start():be+1]):
+                      cr = re.sub(r"\b(?:static|inline|__init|__exit|__always_inline|noinline|__maybe_unused|__cold|const|volatile)\b", "", rt).strip()
+                      st = "return NULL;" if "*" in cr else ("return;" if re.search(r"\bvoid\b", cr) else ("return false;" if re.search(r"\bbool\b", cr) else ("return 0;" if "init" in fn else "return -EOPNOTSUPP;")))
+                      rep = f"{{\n\t{st}\n}}"
+                      s, pos = s[:bs] + rep + s[be+1:], bs + len(rep)
+                  else: pos = be + 1
+              return s
+
+          def patch_access_ok(s):
+              pat, pos = re.compile(r"\baccess_ok\s*\("), 0
+              while True:
+                  m = pat.search(s, pos)
+                  if not m: break
+                  op, d, i, commas, q = m.end() - 1, 0, m.end() - 1, [], None
+                  while i < len(s):
+                      c = s[i]
+                      if q:
+                          if c == "\\" and i + 1 < len(s): i += 2; continue
+                          if c == q: q = None
                       else:
-                          pos_search = semi_pos + 1
-                      continue
-                  if brace_start == -1:
-                      break
-                  header = code[m.start():brace_start]
-                  brace_end = find_matching_brace(code, brace_start)
-                  if brace_end == -1:
-                      break
-                  if re.search(rf"\b{re.escape(token)}\b", header):
-                      end_pos = brace_end + 1
-                      if end_pos < len(code) and code[end_pos] == "\n":
-                          end_pos += 1
-                      code = code[:m.start()] + code[end_pos:]
-                      pos_search = m.start()
-                  else:
-                      pos_search = brace_end + 1
-              return code
+                          if c in ('"', "'"): q = c
+                          elif c == "(": d += 1
+                          elif c == ")":
+                              d -= 1
+                              if d == 0: break
+                          elif c == "," and d == 1: commas.append(i)
+                      i += 1
+                  if i < len(s) and d == 0 and len(commas) == 1:
+                      rep = f"access_ok(VERIFY_READ, {s[op+1:i]})"
+                      s, pos = s[:m.start()] + rep + s[i+1:], m.start() + len(rep)
+                  else: pos = m.end()
+              return s
 
-          def stub_selinux_policy_in_file(code):
-              code = re.sub(
-                  r"^[ \t]*(?:extern\s+|static\s+)?[^\n{};]*\b(?:struct\s+selinux_policy|backup_sepolicy)\b[^\n{};]*;\s*\n?",
-                  "",
-                  code,
-                  flags=re.M
-              )
-              if "struct selinux_policy;" not in code:
-                  inc_matches = list(re.finditer(r"^\s*#include\s+[<\"][^>\"]+[>\"]", code, re.M))
-                  if inc_matches:
-                      last_inc = inc_matches[-1].end()
-                      code = code[:last_inc] + "\nstruct selinux_policy;\n" + code[last_inc:]
-                  else:
-                      code = "struct selinux_policy;\n" + code
+          has_seccomp_cache = os.path.exists("kernel/seccomp.c") and "action_cache" in rd("kernel/seccomp.c")
+          has_filter_cnt = os.path.exists("include/linux/seccomp.h") and "filter_count" in rd("include/linux/seccomp.h")
+          has_proc_ops = os.path.exists("include/linux/proc_fs.h") and "struct proc_ops" in rd("include/linux/proc_fs.h")
+          has_vdso_cm = os.path.exists("include/linux/clocksource.h") and "vdso_clock_mode" in rd("include/linux/clocksource.h")
+          has_rcu_pol = os.path.exists("security/selinux/include/security.h") and bool(re.search(r"\bpolicy\s*;", rd("security/selinux/include/security.h")))
+          has_boottime = os.path.exists("include/linux/timekeeping.h") and "ktime_get_boottime_ns" in rd("include/linux/timekeeping.h")
+          has_poll_t = os.path.exists("include/uapi/linux/types.h") and "__poll_t" in rd("include/uapi/linux/types.h")
+          has_sysfs_emit = os.path.exists("include/linux/sysfs.h") and "sysfs_emit" in rd("include/linux/sysfs.h")
 
-              sig_pat = re.compile(
-                  r"^[ \t]*((?:(?:static|inline|__init|__exit|__always_inline|noinline|__maybe_unused|__cold)\s+)*[a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\([^;{}]*\)\s*\{",
-                  re.M
-              )
-              pos_search = 0
-              bad_tokens = re.compile(
-                  r"\b(?:selinux_policy|backup_sepolicy|sidtab|policy_mutex|policydb_loaded_version|status_lock|status_page)\b|selinux_state\s*\.\s*policy\b"
-              )
-              while True:
-                  m = sig_pat.search(code, pos_search)
-                  if not m:
-                      break
-                  ret_type = m.group(1).strip()
-                  fn_name = m.group(2).strip()
-                  if fn_name in ("if", "for", "while", "switch", "return", "sizeof", "typeof"):
-                      pos_search = m.end()
-                      continue
-                  brace_start = m.end() - 1
-                  brace_end = find_matching_brace(code, brace_start)
-                  if brace_end == -1:
-                      break
-                  full_fn = code[m.start():brace_end + 1]
-                  if bad_tokens.search(full_fn):
-                      clean_ret = re.sub(
-                          r"\b(?:static|inline|__init|__exit|__always_inline|noinline|__maybe_unused|__cold|const|volatile)\b",
-                          "",
-                          ret_type
-                      ).strip()
-                      if "*" in clean_ret:
-                          ret_stmt = "return NULL;"
-                      elif re.search(r"\bvoid\b", clean_ret):
-                          ret_stmt = "return;"
-                      elif re.search(r"\bbool\b", clean_ret):
-                          ret_stmt = "return false;"
-                      elif "init" in fn_name:
-                          ret_stmt = "return 0;"
-                      else:
-                          ret_stmt = "return -EOPNOTSUPP;"
-                      replacement = f"{{\n\t{ret_stmt}\n}}"
-                      code = code[:brace_start] + replacement + code[brace_end + 1:]
-                      pos_search = brace_start + len(replacement)
-                  else:
-                      pos_search = brace_end + 1
-              return code
+          pdb_h = rd("security/selinux/ss/policydb.h") if os.path.exists("security/selinux/ss/policydb.h") else ""
+          avt_h = rd("security/selinux/ss/avtab.h") if os.path.exists("security/selinux/ss/avtab.h") else ""
+          has_flex_tv = "type_val_to_struct_array" in pdb_h
+          has_attr_tm = "attr_type_map_array" in pdb_h
+          has_ft_key = "struct filename_trans_key" in pdb_h
+          has_ft_cnt = "filename_trans_count" in pdb_h
+          has_flex_av = "struct flex_array *htable" in avt_h
 
-          def stub_cache_functions(code):
-              pattern = re.compile(
-                  r"^[ \t]*(?:[a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\([^;{}]*\)\s*\{",
-                  re.M
-              )
-              pos_search = 0
-              while True:
-                  m = pattern.search(code, pos_search)
-                  if not m:
-                      break
-                  brace_start = m.end() - 1
-                  brace_end = find_matching_brace(code, brace_start)
-                  if brace_end == -1:
-                      break
-                  body = code[brace_start:brace_end + 1]
-                  if "->cache" in body:
-                      sig = code[m.start():brace_start]
-                      ret_stmt = "return;" if re.search(r"\bvoid\b", sig.split("(")[0]) else "return 0;"
-                      replacement = f"{{\n\t{ret_stmt}\n}}"
-                      code = code[:brace_start] + replacement + code[brace_end + 1:]
-                      pos_search = brace_start + len(replacement)
-                  else:
-                      pos_search = brace_end + 1
-              return code
+          avc_h = rd("security/selinux/include/avc.h") if os.path.exists("security/selinux/include/avc.h") else ""
+          sec_h = rd("security/selinux/include/security.h") if os.path.exists("security/selinux/include/security.h") else ""
+          net_h = rd("security/selinux/include/netlabel.h") if os.path.exists("security/selinux/include/netlabel.h") else ""
+          avc_call = "avc_ss_reset(selinux_state.avc, seqno);" if re.search(r"avc_ss_reset\s*\([^)]*selinux_avc", avc_h) else "avc_ss_reset(seqno);"
+          sta_call = "selinux_status_update_policyload(&selinux_state, seqno);" if re.search(r"selinux_status_update_policyload\s*\([^)]*selinux_state", sec_h) else "selinux_status_update_policyload(seqno);"
+          net_call = "selinux_netlbl_cache_invalidate();" if "selinux_netlbl_cache_invalidate" in net_h else ""
 
-          has_seccomp_bitmap_cache = os.path.exists("kernel/seccomp.c") and ("action_cache" in read_file("kernel/seccomp.c"))
-          has_seccomp_filter_count = os.path.exists("include/linux/seccomp.h") and ("filter_count" in read_file("include/linux/seccomp.h"))
-          has_proc_ops = os.path.exists("include/linux/proc_fs.h") and ("struct proc_ops" in read_file("include/linux/proc_fs.h"))
-          has_vdso_clock_mode = os.path.exists("include/linux/clocksource.h") and ("vdso_clock_mode" in read_file("include/linux/clocksource.h"))
-          has_selinux_rcu_policy = os.path.exists("security/selinux/include/security.h") and bool(re.search(r"\bpolicy\s*;", read_file("security/selinux/include/security.h")))
-          has_ktime_boottime_ns = os.path.exists("include/linux/timekeeping.h") and ("ktime_get_boottime_ns" in read_file("include/linux/timekeeping.h"))
-          has_poll_t = os.path.exists("include/uapi/linux/types.h") and ("__poll_t" in read_file("include/uapi/linux/types.h"))
-          has_sysfs_emit = os.path.exists("include/linux/sysfs.h") and ("sysfs_emit" in read_file("include/linux/sysfs.h"))
-
-          policydb_h_txt = read_file("security/selinux/ss/policydb.h") if os.path.exists("security/selinux/ss/policydb.h") else ""
-          avtab_h_ss_txt = read_file("security/selinux/ss/avtab.h") if os.path.exists("security/selinux/ss/avtab.h") else ""
-          has_flex_type_val = "type_val_to_struct_array" in policydb_h_txt
-          has_attr_type_map = "attr_type_map_array" in policydb_h_txt
-          has_filename_trans_key = "struct filename_trans_key" in policydb_h_txt
-          has_filename_trans_count = "filename_trans_count" in policydb_h_txt
-          has_flex_avtab_htable = "struct flex_array *htable" in avtab_h_ss_txt
-
-          avc_h_txt = read_file("security/selinux/include/avc.h") if os.path.exists("security/selinux/include/avc.h") else ""
-          sec_h_txt = read_file("security/selinux/include/security.h") if os.path.exists("security/selinux/include/security.h") else ""
-          netlbl_h_txt = read_file("security/selinux/include/netlabel.h") if os.path.exists("security/selinux/include/netlabel.h") else ""
-
-          avc_reset_call = "avc_ss_reset(selinux_state.avc, seqno);" if re.search(r"avc_ss_reset\s*\([^)]*selinux_avc", avc_h_txt) else "avc_ss_reset(seqno);"
-          status_update_call = "selinux_status_update_policyload(&selinux_state, seqno);" if re.search(r"selinux_status_update_policyload\s*\([^)]*selinux_state", sec_h_txt) else "selinux_status_update_policyload(seqno);"
-          netlbl_call = "selinux_netlbl_cache_invalidate();" if "selinux_netlbl_cache_invalidate" in netlbl_h_txt else ""
-
-          # 3. Patch compat Linux 4.14 langsung di seluruh source/header SukiSU
-          ksu_src = ""
-          seen_files = set()
-          uaccess_syms = (
-              "strncpy_from_user", "strnlen_user", "copy_from_user", "copy_to_user",
-              "get_user", "put_user", "access_ok",
-              "copy_to_kernel_nofault", "copy_from_kernel_nofault",
-              "copy_to_user_nofault", "copy_from_user_nofault"
-          )
-          for base_dir in ["KernelSU", "drivers/kernelsu"]:
-              if not os.path.exists(base_dir):
-                  continue
-              for root, _, files in os.walk(base_dir, followlinks=True):
+          ksu_src, seen = "", set()
+          for bd in ["KernelSU", "drivers/kernelsu"]:
+              if not os.path.exists(bd): continue
+              for root, _, files in os.walk(bd, followlinks=True):
                   for fn in files:
-                      if fn.endswith((".c", ".h")):
-                          fp = os.path.realpath(os.path.join(root, fn))
-                          if fp in seen_files:
-                              continue
-                          seen_files.add(fp)
-                          src = read_file(fp)
-                          orig = src
+                      if not fn.endswith((".c", ".h")): continue
+                      fp = os.path.realpath(os.path.join(root, fn))
+                      if fp in seen: continue
+                      seen.add(fp)
+                      src = orig = rd(fp)
 
-                          if "#include <linux/pgtable.h>" in src:
-                              src = src.replace("#include <linux/pgtable.h>", "#include <linux/mm.h>\n#include <asm/pgtable.h>")
+                      src = src.replace("#include <linux/pgtable.h>", "#include <linux/mm.h>\n#include <asm/pgtable.h>")
+                      if fn == "file_wrapper.c":
+                          src = strip_fns(src, ["ksu_wrapper_iopoll", "ksu_wrapper_remap_file_range", "ksu_wrapper_fadvise"])
+                          src = re.sub(r"\bp->ops\.(?:iopoll|mmap_supported_flags|remap_file_range|fadvise)\b[^;]*;", "", src)
+                      if fn == "seccomp_cache.c" and not has_seccomp_cache:
+                          pat, pos = re.compile(r"^[ \t]*(?:[a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\([^;{}]*\)\s*\{", re.M), 0
+                          while True:
+                              m = pat.search(src, pos)
+                              if not m: break
+                              bs = m.end() - 1; be = find_brace(src, bs)
+                              if be == -1: break
+                              if "->cache" in src[bs:be+1]:
+                                  st = "return;" if re.search(r"\bvoid\b", src[m.start():bs].split("(")[0]) else "return 0;"
+                                  rep = f"{{\n\t{st}\n}}"
+                                  src, pos = src[:bs] + rep + src[be+1:], bs + len(rep)
+                              else: pos = be + 1
+                      if not has_filter_cnt and "filter_count" in src:
+                          src = re.sub(r"\batomic_set\s*\(\s*&[^;()]*seccomp\.filter_count\s*,\s*[^;()]+\s*\)\s*;", "(void)0;", src)
+                          src = re.sub(r"\batomic_read\s*\(\s*&[^()]*seccomp\.filter_count\s*\)", "0", src)
+                      if not has_proc_ops and "proc_ops" in src:
+                          src = re.sub(r"\bstruct\s+proc_ops\b", "struct file_operations", src)
+                          for a, b in [("proc_open","open"),("proc_read","read"),("proc_write","write"),("proc_lseek","llseek"),("proc_release","release"),("proc_ioctl","unlocked_ioctl"),("proc_compat_ioctl","compat_ioctl"),("proc_poll","poll"),("proc_mmap","mmap")]:
+                              src = re.sub(rf"\.{a}\b", f".{b}", src)
+                      if not has_vdso_cm and ("vdso_clock_mode" in src or ".clock_mode" in src):
+                          src = re.sub(r"\bvdso\s*\[[^\[\];]+\]\s*\.\s*clock_mode\s*=\s*[^;]+;", "(void)0;", src)
+                          src = re.sub(r"(?:\(\s*\*\s*[a-zA-Z_]\w*\s*\)|[a-zA-Z_]\w*)\s*(?:->|\.)\s*vdso_clock_mode\s*=\s*[^;]+;", "(void)0;", src)
+                          src = re.sub(r"\bvdso\s*\[[^\[\];]+\]\s*\.\s*clock_mode\b", "VDSO_CLOCKMODE_NONE", src)
+                          src = re.sub(r"(?:\(\s*\*\s*[a-zA-Z_]\w*\s*\)|[a-zA-Z_]\w*)\s*(?:->|\.)\s*vdso_clock_mode\b", "VDSO_CLOCKMODE_NONE", src)
 
-                          if fn == "file_wrapper.c":
-                              src = strip_c_functions(src, [
-                                  "ksu_wrapper_iopoll",
-                                  "ksu_wrapper_remap_file_range",
-                                  "ksu_wrapper_fadvise",
-                              ])
-                              src = re.sub(
-                                  r"\bp->ops\.(?:iopoll|mmap_supported_flags|remap_file_range|fadvise)\b[^;]*;",
-                                  "",
-                                  src
-                              )
+                      if not has_rcu_pol:
+                          src = src.replace("rcu_access_pointer(selinux_state.policy)", "(selinux_state.initialized && selinux_state.ss != NULL)")
+                          if fn == "selinux_hide.c":
+                              incs = [l for l in src.splitlines() if re.match(r"^\s*#include\s+[<\"][^>\"]+[>\"]", l)]
+                              nc = re.sub(r"^\s*#.*$", "", re.sub(r"//.*", "", re.sub(r"/\*.*?\*/", "", src, flags=re.S)), flags=re.M)
+                              ctrl = {"if","else","for","while","switch","return","sizeof","typeof","typedef","goto","case","default"}
+                              sfns, sblks, vdefs = set(), [], []
+                              def mk_stub(rr, fnn, pr):
+                                  cr = re.sub(r"\b(?:static|inline|__init|__exit|__always_inline|noinline|__maybe_unused|__cold|__used|extern|const|volatile)\b", "", rr).strip()
+                                  st = "return NULL;" if "*" in cr else ("return;" if re.search(r"\bvoid\b", cr) else ("return false;" if re.search(r"\bbool\b", cr) else ("return 0;" if "init" in fnn else "return -EOPNOTSUPP;")))
+                                  sr = re.sub(r"\b(?:__init|__exit|static|extern|inline)\b", "", rr).strip() or "int"
+                                  em = re.search(rf"^\s*(EXPORT_SYMBOL(?:_GPL)?\s*\(\s*{re.escape(fnn)}\s*\)\s*;)", src, re.M)
+                                  return f"{sr} {fnn}({pr.strip()})\n{{\n\t{st}\n}}" + (f"\n{em.group(1)}" if em else "") + "\n"
+                              for fm in re.finditer(r"^([a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\(([^;{}]*)\)\s*\{", nc, re.M):
+                                  rr, fnn, pr = fm.group(1).strip(), fm.group(2).strip(), fm.group(3)
+                                  if fnn in ctrl or re.search(r"\bstatic\b", rr) or (rr.split()[0] if rr.split() else "") in ctrl or fnn in sfns: continue
+                                  sfns.add(fnn); sblks.append(mk_stub(rr, fnn, pr))
+                              hh = os.path.join(os.path.dirname(fp), "selinux_hide.h")
+                              if os.path.exists(hh):
+                                  ht = re.sub(r"^\s*#.*$", "", re.sub(r"//.*", "", re.sub(r"/\*.*?\*/", "", rd(hh), flags=re.S)), flags=re.M)
+                                  for pm in re.finditer(r"^([a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\(([^;{}]*)\)\s*;", ht, re.M):
+                                      rr, fnn, pr = pm.group(1).strip(), pm.group(2).strip(), pm.group(3)
+                                      if fnn not in ctrl and fnn not in sfns and not re.search(r"\b(?:static|typedef)\b", rr):
+                                          sfns.add(fnn); sblks.append(mk_stub(rr, fnn, pr))
+                                  for vm in re.finditer(r"^\s*extern\s+([^;()]+?)\b([a-zA-Z_]\w*(?:\s*\[[^\]]*\])?)\s*;", ht, re.M):
+                                      if re.split(r"[\s\[]", vm.group(2).strip())[0] not in sfns:
+                                          vdefs.append(f"{vm.group(1).strip()} {vm.group(2).strip()};")
+                              src = "#include <linux/types.h>\n#include <linux/errno.h>\nstruct selinux_policy;\n\n" + "\n".join(incs) + "\n\n" + ("\n".join(vdefs) + "\n\n" if vdefs else "") + "\n".join(sblks)
+                          elif fn in ("sepolicy.h", "sepolicy.c", "rules.c"):
+                              src = re.sub(r"\bGFP_KERNEL\b", "GFP_ATOMIC", src)
+                              for tk in ("selinux_policy", "ksu_dup_sepolicy", "ksu_destroy_sepolicy", "ksu_set_original_types", "ksu_advance_original_types"):
+                                  src = strip_tok(src, tk)
+                          elif any(tk in src for tk in ("selinux_policy", "selinux_state.policy", "backup_sepolicy", "status_lock", "status_page")):
+                              src = stub_selinux_file(src)
 
-                          if fn == "seccomp_cache.c" and not has_seccomp_bitmap_cache:
-                              src = stub_cache_functions(src)
+                          if has_flex_tv and fn.endswith(".c") and ("type_val_to_struct" in src or "type_attr_map_array" in src):
+                              if not has_attr_tm:
+                                  src = re.sub(r"^[ \t]*[^;{}#]*\battr_type_map_array\b[^;{}#]*;\s*\n?", "", src, flags=re.M)
+                              src = re.sub(r"&\s*([a-zA-Z_]\w*)\s*->\s*type_attr_map_array\s*\[\s*([^\[\]]+)\s*\]", r"((struct ebitmap *)flex_array_get(\1->type_attr_map_array, \2))", src)
+                              src = re.sub(r"\b([a-zA-Z_]\w*)\s*->\s*type_attr_map_array\s*\[\s*([^\[\]]+)\s*\]", r"(*((struct ebitmap *)flex_array_get(\1->type_attr_map_array, \2)))", src)
+                              src = re.sub(r"\b([a-zA-Z_]\w*)\s*->\s*type_val_to_struct\s*\[\s*([^\[\]]+)\s*\]", r"((struct type_datum *)flex_array_get_ptr(\1->type_val_to_struct_array, \2))", src)
+                              if "linux/flex_array.h" not in src: src = "#include <linux/flex_array.h>\n" + src
 
-                          if not has_seccomp_filter_count and "filter_count" in src:
-                              src = re.sub(
-                                  r"\batomic_set\s*\(\s*&[^;()]*seccomp\.filter_count\s*,\s*[^;()]+\s*\)\s*;",
-                                  "(void)0;",
-                                  src
-                              )
-                              src = re.sub(
-                                  r"\batomic_read\s*\(\s*&[^()]*seccomp\.filter_count\s*\)",
-                                  "0",
-                                  src
-                              )
+                          if fn == "sepolicy.c":
+                              if not has_ft_key:
+                                  def b_ft(p):
+                                      if len(p) < 6: return ""
+                                      db, s1, t1, c1, o1, d1 = p[:6]
+                                      ic = f"\t{db}->filename_trans_count++;\n" if has_ft_cnt else ""
+                                      return f"{{\n\tstruct type_datum *src,*tgt,*out; struct class_datum *cls; struct filename_trans key,*nk; struct filename_trans_datum *tr;\n\tsrc=hashtab_search({db}->p_types.table,{s1}); tgt=hashtab_search({db}->p_types.table,{t1}); cls=hashtab_search({db}->p_classes.table,{c1}); out=hashtab_search({db}->p_types.table,{d1});\n\tif(!src||!tgt||!cls||!out) return false;\n\tkey.stype=src->value; key.ttype=tgt->value; key.tclass=cls->value; key.name={o1};\n\ttr=hashtab_search({db}->filename_trans,&key);\n\tif(tr){{ tr->otype=out->value; return true; }}\n\tnk=kzalloc(sizeof(*nk),GFP_ATOMIC); tr=kzalloc(sizeof(*tr),GFP_ATOMIC);\n\tif(!nk||!tr){{ kfree(nk); kfree(tr); return false; }}\n\tnk->stype=src->value; nk->ttype=tgt->value; nk->tclass=cls->value; nk->name=kstrdup({o1},GFP_ATOMIC);\n\tif(!nk->name){{ kfree(tr); kfree(nk); return false; }}\n\ttr->otype=out->value;\n\tif(hashtab_insert({db}->filename_trans,nk,tr)){{ kfree(nk->name); kfree(tr); kfree(nk); return false; }}\n{ic}\treturn true;\n}}"
+                                  src = repl_fn_body(src, "add_filename_trans", b_ft)
+                              if has_flex_av:
+                                  if "linux/flex_array.h" not in src: src = "#include <linux/flex_array.h>\n" + src
+                                  hh = "static inline int ksu_set_avtab_slot(struct flex_array *fa,unsigned int idx,struct avtab_node *ptr){return flex_array_put_ptr(fa,idx,ptr,GFP_ATOMIC);}\nstatic inline struct flex_array *ksu_alloc_avtab_htable_1(void){struct flex_array *fa=flex_array_alloc(sizeof(struct avtab_node *),1,GFP_ATOMIC);if(!fa)return NULL;if(flex_array_prealloc(fa,0,1,GFP_ATOMIC)){flex_array_free(fa);return NULL;}ksu_set_avtab_slot(fa,0,NULL);return fa;}\n"
+                                  im = list(re.finditer(r"^\s*#include\s+[<\"][^>\"]+[>\"]", src, re.M))
+                                  src = (src[:im[-1].end()] + "\n" + hh + src[im[-1].end():]) if im else (hh + src)
+                                  src = re.sub(r"([a-zA-Z_][\w\.\->]*\bhtable)\s*=\s*(?:kcalloc|kzalloc|kmalloc)\s*\([^;]+\)\s*;", r"\1 = ksu_alloc_avtab_htable_1();", src)
+                                  src = re.sub(r"([a-zA-Z_][\w\.\->]*\bhtable)\s*\[\s*([^\[\]]+)\s*\]\s*=\s*([^;]+)\s*;", r"ksu_set_avtab_slot(\1, \2, \3);", src)
+                                  src = re.sub(r"([a-zA-Z_][\w\.\->]*\bhtable)\s*\[\s*([^\[\]]+)\s*\]", r"((struct avtab_node *)flex_array_get_ptr(\1, \2))", src)
+                              if has_flex_tv:
+                                  def b_at(p):
+                                      if len(p) < 2: return ""
+                                      db, nm = p[:2]; ae = p[2] if len(p) >= 3 else "false"
+                                      return f"{{\n\tstruct type_datum *type=hashtab_search({db}->p_types.table,{nm}); char *key; u32 val,i; struct flex_array *nv,*na; struct ebitmap eb;\n\tif(type) return true;\n\tval=++{db}->p_types.nprim; type=kzalloc(sizeof(*type),GFP_ATOMIC);\n\tif(!type) return false;\n\ttype->primary=1; type->value=val; type->attribute={ae}; key=kstrdup({nm},GFP_ATOMIC);\n\tif(!key){{ kfree(type); return false; }}\n\tif(hashtab_insert({db}->p_types.table,key,type)){{ kfree(key); kfree(type); return false; }}\n\tnv=flex_array_alloc(sizeof(struct type_datum *),val,GFP_ATOMIC);\n\tif(!nv||flex_array_prealloc(nv,0,val,GFP_ATOMIC)){{ if(nv)flex_array_free(nv); return false; }}\n\tfor(i=0;i<val-1;i++) flex_array_put_ptr(nv,i,flex_array_get_ptr({db}->type_val_to_struct_array,i),GFP_ATOMIC);\n\tflex_array_put_ptr(nv,val-1,type,GFP_ATOMIC); flex_array_free({db}->type_val_to_struct_array); {db}->type_val_to_struct_array=nv;\n\tna=flex_array_alloc(sizeof(struct ebitmap),val,GFP_ATOMIC);\n\tif(!na||flex_array_prealloc(na,0,val,GFP_ATOMIC)){{ if(na)flex_array_free(na); return false; }}\n\tfor(i=0;i<val-1;i++){{ struct ebitmap *e=flex_array_get({db}->type_attr_map_array,i); if(e)flex_array_put(na,i,e,GFP_ATOMIC); }}\n\tebitmap_init(&eb); ebitmap_set_bit(&eb,val-1,1); flex_array_put(na,val-1,&eb,GFP_ATOMIC); flex_array_free({db}->type_attr_map_array); {db}->type_attr_map_array=na;\n\treturn true;\n}}"
+                                  src = repl_fn_body(src, "add_type", b_at)
 
-                          if not has_proc_ops and "proc_ops" in src:
-                              src = re.sub(r"\bstruct\s+proc_ops\b", "struct file_operations", src)
-                              for op_old, op_new in [
-                                  ("proc_open", "open"),
-                                  ("proc_read", "read"),
-                                  ("proc_write", "write"),
-                                  ("proc_lseek", "llseek"),
-                                  ("proc_release", "release"),
-                                  ("proc_ioctl", "unlocked_ioctl"),
-                                  ("proc_compat_ioctl", "compat_ioctl"),
-                                  ("proc_poll", "poll"),
-                                  ("proc_mmap", "mmap"),
-                              ]:
-                                  src = re.sub(rf"\.{op_old}\b", f".{op_new}", src)
+                          if fn == "rules.c":
+                              nf = "#include <linux/spinlock.h>\n" + ('#include "netlabel.h"\n' if net_call and '"netlabel.h"' not in src else "") + f"static void ksu_selinux_notify_policyload(u32 seqno){{\n\t{avc_call}\n\tselnl_notify_policyload(seqno);\n\t{sta_call}\n\t{net_call}\n}}\n"
+                              ff = re.search(r"^[a-zA-Z_][\w\s\*]*\b(?:apply_kernelsu_rules|handle_sepolicy)\s*\(", src, re.M)
+                              src = (src[:ff.start()] + nf + src[ff.start():]) if ff else (nf + src)
+                              src = strip_ifs(src, r"\b(?:backup_sepolicy|old_pol|pol|ksu_set_original_types|ksu_advance_original_types)\b")
+                              src = re.sub(r"\bdb\s*=\s*&(?:old_pol|pol)->policydb\s*;", "db = &selinux_state.ss->policydb;", src)
+                              src = re.sub(r"^[ \t]*[^;{}#]*\b(?:struct\s+selinux_policy|backup_sepolicy|old_pol|ksu_dup_sepolicy|ksu_destroy_sepolicy|ksu_set_original_types|ksu_advance_original_types)\b[^;{}#]*;\s*\n?", "", src, flags=re.M)
+                              src = re.sub(r"^[ \t]*[^;{}#]*\bpol\b\s*(?:=|->)[^;{}#]*;\s*\n?", "", src, flags=re.M)
+                              src = re.sub(r"^[ \t]*[^\n;]*->latest_granting\b[^;]*;\s*\n?", "", src, flags=re.M)
+                              src = re.sub(r"^[ \t]*(?:synchronize_rcu|reset_avc_and_notify|avc_ss_reset|selnl_notify_policyload|selinux_status_update_policyload|selinux_netlbl_cache_invalidate)\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
+                              src = re.sub(r"^([ \t]*out_free\s*:)[ \t]*$", r"\1\n\t(void)0;", src, flags=re.M)
+                              lp = re.compile(r"^[ \t]*mutex_lock\s*\(\s*&selinux_state\.policy_mutex\s*\)\s*;", re.M)
+                              while True:
+                                  lm = lp.search(src)
+                                  if not lm: break
+                                  fms = list(re.finditer(r"^[a-zA-Z_][\w\s\*]*\b[a-zA-Z_]\w*\s*\([^;{}]*\)\s*\{", src[:lm.start()], re.M))
+                                  iv = bool(fms and re.match(r"^(?:static\s+)?void\b", fms[-1].group(0).strip()))
+                                  src = src[:lm.start()] + f"\tbool ksu_pol_updated = false;\n\tu32 ksu_seqno = 0;\n\tif (!selinux_state.initialized || !selinux_state.ss)\n\t\t{'return;' if iv else 'return -EINVAL;'}\n\twrite_lock_irq(&selinux_state.ss->policy_rwlock);" + src[lm.end():]
+                              src = re.sub(r"^[ \t]*rcu_assign_pointer\s*\(\s*selinux_state\.policy\s*,[^;]*\)\s*;", "\tksu_seqno = ++selinux_state.ss->latest_granting;\n\tksu_pol_updated = true;", src, flags=re.M)
+                              src = re.sub(r"^[ \t]*mutex_unlock\s*\(\s*&selinux_state\.policy_mutex\s*\)\s*;", "\twrite_unlock_irq(&selinux_state.ss->policy_rwlock);\n\tif (ksu_pol_updated)\n\t\tksu_selinux_notify_policyload(ksu_seqno);", src, flags=re.M)
 
-                          if not has_vdso_clock_mode and ("vdso_clock_mode" in src or ".clock_mode" in src):
-                              src = re.sub(
-                                  r"\bvdso\s*\[[^\[\];]+\]\s*\.\s*clock_mode\s*=\s*[^;]+;",
-                                  "(void)0;",
-                                  src
-                              )
-                              src = re.sub(
-                                  r"(?:\(\s*\*\s*[a-zA-Z_]\w*\s*\)|[a-zA-Z_]\w*)\s*(?:->|\.)\s*vdso_clock_mode\s*=\s*[^;]+;",
-                                  "(void)0;",
-                                  src
-                              )
-                              src = re.sub(
-                                  r"\bvdso\s*\[[^\[\];]+\]\s*\.\s*clock_mode\b",
-                                  "VDSO_CLOCKMODE_NONE",
-                                  src
-                              )
-                              src = re.sub(
-                                  r"(?:\(\s*\*\s*[a-zA-Z_]\w*\s*\)|[a-zA-Z_]\w*)\s*(?:->|\.)\s*vdso_clock_mode\b",
-                                  "VDSO_CLOCKMODE_NONE",
-                                  src
-                              )
+                      if ".handle_inode_event" in src and "ksu_handle_event_compat" not in src:
+                          cf = "#include <linux/version.h>\n#include <linux/dcache.h>\n#include <linux/fsnotify_backend.h>\n#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)\nstatic int ksu_handle_event_compat(struct fsnotify_group *g,struct inode *i,struct fsnotify_mark *im,struct fsnotify_mark *fm,u32 m,const void *d,int dt,const unsigned char *fn,u32 ck,struct fsnotify_iter_info *ii){struct qstr q;if(!fn)return 0;q=(struct qstr)QSTR_INIT(fn,strlen((const char *)fn));return ksu_handle_inode_event(im,m,dt==FSNOTIFY_EVENT_INODE?(struct inode *)d:NULL,i,&q,ck);}\n#endif\n#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 18, 0)\n#define fsnotify_add_inode_mark(m,i,a) fsnotify_add_mark(m,i,NULL,a)\n#endif\n"
+                          src = re.sub(r"((?:static\s+)?const\s+struct\s+fsnotify_ops\b)", cf + r"\1", src, count=1)
+                          src = re.sub(r"\.handle_inode_event\s*=\s*ksu_handle_inode_event", ".handle_event = ksu_handle_event_compat", src)
 
-                          if not has_selinux_rcu_policy:
-                              if "rcu_access_pointer(selinux_state.policy)" in src:
-                                  src = src.replace(
-                                      "rcu_access_pointer(selinux_state.policy)",
-                                      "(selinux_state.initialized && selinux_state.ss != NULL)"
-                                  )
+                      incs, defs = [], []
+                      if any(k in src for k in ("_ratelimited","DEFINE_RATELIMIT_STATE","__ratelimit")) and "linux/ratelimit.h" not in src: incs.append("#include <linux/ratelimit.h>")
+                      if any(k in src for k in ("strncpy_from_user","strnlen_user","copy_from_user","copy_to_user","get_user","put_user","access_ok","copy_to_kernel_nofault","copy_from_kernel_nofault","copy_to_user_nofault","copy_from_user_nofault")) and "linux/uaccess.h" not in src: incs.append("#include <linux/uaccess.h>")
+                      if any(k in src for k in ("put_task_struct","get_task_struct","init_task","tasklist_lock")) and "linux/sched/task.h" not in src: incs.append("#include <linux/sched/task.h>")
+                      if any(k in src for k in ("task_pgrp","task_session","for_each_process","do_each_thread","send_sig","force_sig","signal_pending","fatal_signal_pending")) and "linux/sched/signal.h" not in src: incs.append("#include <linux/sched/signal.h>")
+                      if any(k in src for k in ("get_task_mm","mmput","mmgrab","mmdrop")) and "linux/sched/mm.h" not in src: incs.append("#include <linux/sched/mm.h>")
+                      if any(k in src for k in ("change_pid","PIDTYPE_PGID","PIDTYPE_SID","find_vpid","pid_task")) and "linux/pid.h" not in src: incs.append("#include <linux/pid.h>")
+                      if "mmap_read_lock" in src and "#ifndef mmap_read_lock" not in src: defs.append("#ifndef mmap_read_lock\n#define mmap_read_lock(mm) down_read(&(mm)->mmap_sem)\n#define mmap_read_unlock(mm) up_read(&(mm)->mmap_sem)\n#define mmap_write_lock(mm) down_write(&(mm)->mmap_sem)\n#define mmap_write_unlock(mm) up_write(&(mm)->mmap_sem)\n#endif")
+                      if "kfree_sensitive" in src and "#ifndef kfree_sensitive" not in src: defs.append("#ifndef kfree_sensitive\n#define kfree_sensitive(p) kzfree(p)\n#endif")
+                      if not has_boottime and "ktime_get_boottime_ns" in src and "#ifndef ktime_get_boottime_ns" not in src: defs.append("#ifndef ktime_get_boottime_ns\n#define ktime_get_boottime_ns() ktime_get_boot_ns()\n#endif")
+                      if not has_poll_t and "__poll_t" in src and "#ifndef __poll_t" not in src: defs.append("#ifndef __poll_t\ntypedef unsigned __bitwise __poll_t;\n#endif")
+                      if not has_sysfs_emit and "sysfs_emit" in src and "#ifndef sysfs_emit" not in src: defs.append("#ifndef sysfs_emit\n#define sysfs_emit(b,f,...) scnprintf(b,PAGE_SIZE,f,##__VA_ARGS__)\n#endif")
+                      if "pde_data(" in src and "#ifndef pde_data" not in src: defs.append("#ifndef pde_data\n#define pde_data(i) PDE_DATA(i)\n#endif")
+                      if any(k in src for k in ("ksys_unshare","ksys_mount","ksys_umount")) and "_KSU_KSYS_MOUNT_DEFINED" not in src:
+                          defs.append("#ifndef _KSU_KSYS_MOUNT_DEFINED\n#define _KSU_KSYS_MOUNT_DEFINED\n#include <linux/version.h>\n#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 17, 0)\n#include <linux/syscalls.h>\n#include <linux/uaccess.h>\n#define ksys_unshare(f) sys_unshare(f)\nstatic inline long ksu_ksys_mount(const char *a,const char *b,const char *c,unsigned long f,void *d){mm_segment_t o=get_fs();long r;set_fs(KERNEL_DS);r=sys_mount((char __user *)a,(char __user *)b,(char __user *)c,f,(void __user *)d);set_fs(o);return r;}\n#define ksys_mount ksu_ksys_mount\nstatic inline long ksu_ksys_umount(const char *n,int f){mm_segment_t o=get_fs();long r;set_fs(KERNEL_DS);r=sys_umount((char __user *)n,f);set_fs(o);return r;}\n#define ksys_umount ksu_ksys_umount\n#endif\n#endif")
+                      if "SECCOMP_ARCH_NATIVE" in src and "_KSU_SECCOMP_ARCH_DEFINED" not in src:
+                          defs.append("#ifndef _KSU_SECCOMP_ARCH_DEFINED\n#define _KSU_SECCOMP_ARCH_DEFINED\n#include <asm/unistd.h>\n#include <uapi/linux/audit.h>\n#ifndef SECCOMP_ARCH_NATIVE\n#define SECCOMP_ARCH_NATIVE AUDIT_ARCH_AARCH64\n#endif\n#ifndef SECCOMP_ARCH_NATIVE_NR\n#ifdef NR_syscalls\n#define SECCOMP_ARCH_NATIVE_NR NR_syscalls\n#else\n#define SECCOMP_ARCH_NATIVE_NR 512\n#endif\n#endif\n#ifndef SECCOMP_ARCH_NATIVE_NAME\n#define SECCOMP_ARCH_NATIVE_NAME \"aarch64\"\n#endif\n#ifdef CONFIG_COMPAT\n#ifndef SECCOMP_ARCH_COMPAT\n#define SECCOMP_ARCH_COMPAT AUDIT_ARCH_ARM\n#endif\n#ifndef SECCOMP_ARCH_COMPAT_NR\n#ifdef __NR_compat_syscalls\n#define SECCOMP_ARCH_COMPAT_NR __NR_compat_syscalls\n#else\n#define SECCOMP_ARCH_COMPAT_NR 512\n#endif\n#endif\n#ifndef SECCOMP_ARCH_COMPAT_NAME\n#define SECCOMP_ARCH_COMPAT_NAME \"arm\"\n#endif\n#endif\n#endif")
+                      if "__flush_icache_range" in src:
+                          if "asm/cacheflush.h" not in src: incs.append("#include <asm/cacheflush.h>")
+                          if "#ifndef __flush_icache_range" not in src: defs.append("#ifndef __flush_icache_range\n#define __flush_icache_range(s,e) flush_icache_range((unsigned long)(s),(unsigned long)(e))\n#endif")
+                      if "__pte_to_phys" in src and "#ifndef __pte_to_phys" not in src: defs.append("#ifndef __pte_to_phys\n#define __pte_to_phys(pte) ((phys_addr_t)pte_pfn(pte) << PAGE_SHIFT)\n#endif")
+                      if any(k in src for k in ("copy_to_kernel_nofault","copy_from_kernel_nofault","copy_to_user_nofault","copy_from_user_nofault")) and "_KSU_NOFAULT_DEFINED" not in src:
+                          defs.append("#ifndef _KSU_NOFAULT_DEFINED\n#define _KSU_NOFAULT_DEFINED\n#include <linux/uaccess.h>\n#ifndef copy_to_kernel_nofault\n#define copy_to_kernel_nofault(d,s,z) probe_kernel_write((d),(s),(z))\n#endif\n#ifndef copy_from_kernel_nofault\n#define copy_from_kernel_nofault(d,s,z) probe_kernel_read((d),(s),(z))\n#endif\nstatic inline long ksu_copy_from_user_nofault(void *d,const void __user *s,size_t z){long r=-EFAULT;if(access_ok(VERIFY_READ,s,z)){pagefault_disable();r=__copy_from_user_inatomic(d,s,z);pagefault_enable();}return r?-EFAULT:0;}\n#define copy_from_user_nofault ksu_copy_from_user_nofault\nstatic inline long ksu_copy_to_user_nofault(void __user *d,const void *s,size_t z){long r=-EFAULT;if(access_ok(VERIFY_WRITE,d,z)){pagefault_disable();r=__copy_to_user_inatomic(d,s,z);pagefault_enable();}return r?-EFAULT:0;}\n#define copy_to_user_nofault ksu_copy_to_user_nofault\n#endif")
+                      if "alloc_file_pseudo" in src and "_KSU_ALLOC_FILE_PSEUDO_DEFINED" not in src:
+                          defs.append("#ifndef _KSU_ALLOC_FILE_PSEUDO_DEFINED\n#define _KSU_ALLOC_FILE_PSEUDO_DEFINED\n#include <linux/file.h>\n#include <linux/dcache.h>\n#include <linux/mount.h>\n#include <linux/path.h>\nstatic inline struct file *ksu_alloc_file_pseudo(struct inode *i,struct vfsmount *m,const char *n,int fl,const struct file_operations *fo){static const struct dentry_operations ao={.d_dname=simple_dname};struct qstr t=QSTR_INIT(n,strlen(n));struct path p;struct file *f;p.dentry=d_alloc_pseudo(m->mnt_sb,&t);if(!p.dentry)return ERR_PTR(-ENOMEM);if(!m->mnt_sb->s_d_op)d_set_d_op(p.dentry,&ao);p.mnt=mntget(m);d_instantiate(p.dentry,i);f=alloc_file(&p,(__force fmode_t)((fl+1)&O_ACCMODE),fo);if(IS_ERR(f)){ihold(i);path_put(&p);}else f->f_flags=fl;return f;}\n#define alloc_file_pseudo ksu_alloc_file_pseudo\n#endif")
+                      if "TWA_RESUME" in src and "#ifndef TWA_RESUME" not in src: defs.append("#ifndef TWA_RESUME\n#define TWA_RESUME true\n#define TWA_NONE false\n#endif")
 
-                              if fn == "selinux_hide.c":
-                                  inc_lines = [
-                                      l for l in src.splitlines()
-                                      if re.match(r"^\s*#include\s+[<\"][^>\"]+[>\"]", l)
-                                  ]
-                                  no_comments = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
-                                  no_comments = re.sub(r"//.*", "", no_comments)
-                                  no_pp = re.sub(r"^\s*#.*$", "", no_comments, flags=re.M)
+                      if incs or defs:
+                          ib = "\n".join(incs + defs)
+                          im = list(re.finditer(r"^\s*#include\s+[<\"][^>\"]+[>\"]", src, re.M))
+                          src = (src[:im[-1].end()] + "\n" + ib + "\n" + src[im[-1].end():]) if im else (ib + "\n" + src)
+                      if "access_ok(" in src: src = patch_access_ok(src)
+                      if "force_sig(" in src: src = re.sub(r"\bforce_sig\s*\(\s*([^,()]+)\s*\)", r"force_sig(\1, current)", src)
+                      pfx = ""
+                      if "syscall_fn_t" in src and "_KSU_SYSCALL_FN_T" not in src: pfx += "#ifndef _KSU_SYSCALL_FN_T\n#define _KSU_SYSCALL_FN_T\nstruct pt_regs;\ntypedef long (*syscall_fn_t)(const struct pt_regs *regs);\n#endif\n"
+                      if "MODULE_IMPORT_NS" in src and "#ifndef MODULE_IMPORT_NS" not in src: pfx += "#ifndef MODULE_IMPORT_NS\n#define MODULE_IMPORT_NS(ns)\n#endif\n"
+                      if pfx: src = pfx + src
+                      if src != orig: wr(fp, src)
+                      ksu_src += src + "\n"
 
-                                  fn_pat = re.compile(
-                                      r"^([a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\(([^;{}]*)\)\s*\{",
-                                      re.M
-                                  )
-                                  ctrl_kw = {
-                                      "if", "else", "for", "while", "switch", "return",
-                                      "sizeof", "typeof", "typedef", "goto", "case", "default"
-                                  }
-                                  seen_fns = set()
-                                  stub_blocks = []
+          # Manual Hooks
+          if os.path.exists("fs/exec.c") and "ksu_handle_execveat" not in rd("fs/exec.c"):
+              t = rd("fs/exec.c")
+              d = "\n#ifdef CONFIG_KSU\n" + ("extern bool ksu_execveat_hook __read_mostly;\n" if "ksu_execveat_hook" in ksu_src else "") + "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n" + ("extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n" if re.search(r"\bint\s+ksu_handle_execveat_sucompat\s*\(", ksu_src) else "") + "#endif\n\n"
+              c = "\n#ifdef CONFIG_KSU\n" + ("\tif (unlikely(ksu_execveat_hook)) ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags); else ksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);\n" if ("ksu_execveat_hook" in ksu_src and re.search(r"\bint\s+ksu_handle_execveat_sucompat\s*\(", ksu_src)) else "\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n") + "#endif\n"
+              m = re.search(r"(static\s+int\s+do_execveat_common\s*\([^)]*\)\s*\{)", t)
+              if m:
+                  sub = re.sub(r"(if\s*\(\s*IS_ERR\s*\(\s*filename\s*\)\s*\)\s*return\s+PTR_ERR\s*\(\s*filename\s*\)\s*;)", r"\1" + c, t[m.start():], count=1)
+                  wr("fs/exec.c", t[:m.start()] + d + sub)
 
-                                  def make_stub_fn(ret_raw, fn_name, params_raw):
-                                      clean_ret = re.sub(
-                                          r"\b(?:static|inline|__init|__exit|__always_inline|noinline|__maybe_unused|__cold|__used|extern|const|volatile)\b",
-                                          "",
-                                          ret_raw
-                                      ).strip()
-                                      if "*" in clean_ret:
-                                          ret_stmt = "return NULL;"
-                                      elif re.search(r"\bvoid\b", clean_ret):
-                                          ret_stmt = "return;"
-                                      elif re.search(r"\bbool\b", clean_ret):
-                                          ret_stmt = "return false;"
-                                      elif "init" in fn_name:
-                                          ret_stmt = "return 0;"
-                                      else:
-                                          ret_stmt = "return -EOPNOTSUPP;"
-                                      sig_ret = re.sub(r"\b(?:__init|__exit|static|extern|inline)\b", "", ret_raw).strip()
-                                      if not sig_ret:
-                                          sig_ret = "int"
-                                      exp_m = re.search(
-                                          rf"^\s*(EXPORT_SYMBOL(?:_GPL)?\s*\(\s*{re.escape(fn_name)}\s*\)\s*;)",
-                                          src,
-                                          re.M
-                                      )
-                                      exp_line = f"\n{exp_m.group(1)}" if exp_m else ""
-                                      return f"{sig_ret} {fn_name}({params_raw.strip()})\n{{\n\t{ret_stmt}\n}}{exp_line}\n"
+          hooks = [
+              ("fs/open.c", "ksu_handle_faccessat", r"((?:SYSCALL_DEFINE3\s*\(\s*faccessat\b[^)]*\)|long\s+do_faccessat\s*\([^)]*\))\s*\{)", r"(\n\s*if\s*\(\s*mode\s*&\s*~S_IRWXO\s*\))", "\n#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif\n\n", "\n#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif\n"),
+              ("fs/read_write.c", "ksu_handle_vfs_read", r"(ssize_t\s+vfs_read\s*\([^)]*\)\s*\{)", r"(\n\s*if\s*\(\s*!\s*\(\s*file->f_mode\s*&\s*FMODE_READ\s*\)\s*\))", "\n#ifdef CONFIG_KSU\n" + ("extern bool ksu_vfs_read_hook __read_mostly;\n" if "ksu_vfs_read_hook" in ksu_src else "") + "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);\n#endif\n\n", "\n#ifdef CONFIG_KSU\n\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n#endif\n"),
+              ("fs/stat.c", "ksu_handle_stat", r"(int\s+vfs_statx\s*\([^)]*\)\s*\{)", r"(\n\s*if\s*\(\s*\(\s*flags\s*&\s*~\()", "\n#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif\n\n", "\n#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flags);\n#endif\n"),
+              ("drivers/input/input.c", "ksu_handle_input_handle_event", r"(void\s+input_event\s*\([^)]*\)\s*\{)", r"(\n\s*if\s*\(\s*is_event_supported\s*\()", "\n#ifdef CONFIG_KSU\n" + ("extern bool ksu_input_hook __read_mostly;\n" if "ksu_input_hook" in ksu_src else "") + "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n#endif\n\n", "\n#ifdef CONFIG_KSU\n\tksu_handle_input_handle_event(&type, &code, &value);\n#endif\n"),
+              ("kernel/sys.c", "ksu_handle_setresuid", r"(SYSCALL_DEFINE3\s*\(\s*setresuid\b[^)]*\)\s*\{)", r"(\n\s*old\s*=\s*current_cred\s*\(\s*\)\s*;)", "\n#ifdef CONFIG_KSU\nextern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);\n#endif\n\n", "\n#ifdef CONFIG_KSU\n\tksu_handle_setresuid(ruid, euid, suid);\n#endif\n"),
+          ]
+          for fp, sym, fn_rx, chk_rx, decl, call in hooks:
+              if os.path.exists(fp) and sym not in rd(fp) and (sym == "ksu_handle_input_handle_event" or re.search(rf"\bint\s+{sym}\s*\(", ksu_src)):
+                  t = rd(fp); m = re.search(fn_rx, t)
+                  if m:
+                      sub = re.sub(chk_rx, call + r"\1", t[m.start():], count=1)
+                      wr(fp, t[:m.start()] + decl + sub)
 
-                                  for fm in fn_pat.finditer(no_pp):
-                                      ret_raw = fm.group(1).strip()
-                                      fn_name = fm.group(2).strip()
-                                      params_raw = fm.group(3)
-                                      if fn_name in ctrl_kw or re.search(r"\bstatic\b", ret_raw):
-                                          continue
-                                      first_tok = ret_raw.split()[0] if ret_raw.split() else ""
-                                      if first_tok in ctrl_kw or fn_name in seen_fns:
-                                          continue
-                                      seen_fns.add(fn_name)
-                                      stub_blocks.append(make_stub_fn(ret_raw, fn_name, params_raw))
+          # Backport path_umount & path_mount
+          if os.path.exists("fs/namespace.c"):
+              ns = rd("fs/namespace.c")
+              if "int path_umount(" not in ns:
+                  ns += "\nstatic int can_umount(const struct path *p,int f){struct mount *m=real_mount(p->mnt);if(!may_mount())return -EPERM;if(p->dentry!=p->mnt->mnt_root||!check_mnt(m)||(m->mnt.mnt_flags&MNT_LOCKED))return -EINVAL;if((f&MNT_FORCE)&&!capable(CAP_SYS_ADMIN))return -EPERM;return 0;}\nint path_umount(struct path *p,int f){struct mount *m=real_mount(p->mnt);int r=can_umount(p,f);if(!r)r=do_umount(m,f);dput(p->dentry);mntput_no_expire(m);return r;}\n"
+              if "int path_mount(" not in ns:
+                  ns += "\n#include <linux/uaccess.h>\nint path_mount(const char *dev,struct path *p,const char *tp,unsigned long fl,void *dp){char *b=(char *)__get_free_page(GFP_KERNEL),*dn;mm_segment_t o;long r;if(!b)return -ENOMEM;dn=d_path(p,b,PAGE_SIZE);if(IS_ERR(dn)){free_page((unsigned long)b);return PTR_ERR(dn);}o=get_fs();set_fs(KERNEL_DS);r=do_mount(dev,(const char __user *)dn,tp,fl,dp);set_fs(o);free_page((unsigned long)b);return (int)r;}\n"
+              wr("fs/namespace.c", ns)
 
-                                  var_defs = []
-                                  hide_h = os.path.join(os.path.dirname(fp), "selinux_hide.h")
-                                  if os.path.exists(hide_h):
-                                      h_txt = re.sub(r"/\*.*?\*/", "", read_file(hide_h), flags=re.S)
-                                      h_txt = re.sub(r"//.*", "", h_txt)
-                                      h_txt = re.sub(r"^\s*#.*$", "", h_txt, flags=re.M)
-                                      proto_pat = re.compile(
-                                          r"^([a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\(([^;{}]*)\)\s*;",
-                                          re.M
-                                      )
-                                      for pm in proto_pat.finditer(h_txt):
-                                          ret_raw = pm.group(1).strip()
-                                          fn_name = pm.group(2).strip()
-                                          params_raw = pm.group(3)
-                                          if fn_name in ctrl_kw or fn_name in seen_fns or re.search(r"\b(?:static|typedef)\b", ret_raw):
-                                              continue
-                                          seen_fns.add(fn_name)
-                                          stub_blocks.append(make_stub_fn(ret_raw, fn_name, params_raw))
+          wr("kernel/ksu_compat_414.c", "#include <linux/compiler.h>\n#include <linux/types.h>\n#include <linux/fs.h>\n#include <linux/syscalls.h>\n#include <linux/seccomp.h>\n#include <linux/sched.h>\n#include <asm/ptrace.h>\n#ifndef CONFIG_ARCH_HAS_SYSCALL_WRAPPER\nlong __arm64_sys_close(const struct pt_regs *r){return sys_close((unsigned int)r->regs[0]);}\nlong __arm64_sys_unshare(const struct pt_regs *r){return sys_unshare((unsigned long)r->regs[0]);}\nlong __arm64_sys_setns(const struct pt_regs *r){return sys_setns((int)r->regs[0],(int)r->regs[1]);}\n#endif\nvoid seccomp_filter_release(struct task_struct *t){#ifdef CONFIG_SECCOMP_FILTER\nput_seccomp_filter(t);t->seccomp.filter=NULL;\n#endif\n}\n__weak int ksu_handle_faccessat(int *d,const char __user **f,int *m,int *fl){return 0;}\n__weak int ksu_handle_vfs_read(struct file **f,char __user **b,size_t *c,loff_t **p){return 0;}\n__weak int ksu_handle_stat(int *d,const char __user **f,int *fl){return 0;}\n")
+          if os.path.exists("kernel/Makefile") and "ksu_compat_414.o" not in rd("kernel/Makefile"):
+              wr("kernel/Makefile", rd("kernel/Makefile") + "\nobj-$(CONFIG_KSU) += ksu_compat_414.o\n")
+          EOF
 
-                                      ext_var_pat = re.compile(
-                                          r"^\s*extern\s+([^;()]+?)\b([a-zA-Z_]\w*(?:\s*\[[^\]]*\])?)\s*;",
-                                          re.M
-                                      )
-                                      for vm in ext_var_pat.finditer(h_txt):
-                                          v_type = vm.group(1).strip()
-                                          v_name = vm.group(2).strip()
-                                          base_v = re.split(r"[\s\[]", v_name)[0]
-                                          if base_v not in seen_fns:
-                                              var_defs.append(f"{v_type} {v_name};")
+      - name: Tweaks Wakelock, KCAL, WALT, Adreno & Memory
+        run: |
+          python3 - << 'EOF'
+          import os, re, glob
+          def rd(p):
+              with open(p, "r", encoding="utf-8", errors="ignore") as f: return f.read()
+          def wr(p, s):
+              with open(p, "w", encoding="utf-8") as f: f.write(s)
 
-                                  header_part = (
-                                      "#include <linux/types.h>\n"
-                                      "#include <linux/errno.h>\n"
-                                      "struct selinux_policy;\n\n"
-                                      + "\n".join(inc_lines)
-                                      + "\n\n"
-                                      + ("\n".join(var_defs) + "\n\n" if var_defs else "")
-                                  )
-                                  src = header_part + "\n".join(stub_blocks)
-                                  print(f"Replaced selinux_hide.c with clean Linux 4.14 stubs ({len(seen_fns)} functions)")
-                              elif fn in ("sepolicy.h", "sepolicy.c", "rules.c"):
-                                  src = re.sub(r"\bGFP_KERNEL\b", "GFP_ATOMIC", src)
-                                  src = strip_decls_and_funcs_with_token(src, "selinux_policy")
-                                  src = strip_decls_and_funcs_with_token(src, "ksu_dup_sepolicy")
-                                  src = strip_decls_and_funcs_with_token(src, "ksu_destroy_sepolicy")
-                                  src = strip_decls_and_funcs_with_token(src, "ksu_set_original_types")
-                                  src = strip_decls_and_funcs_with_token(src, "ksu_advance_original_types")
-                              elif any(tok in src for tok in ("selinux_policy", "selinux_state.policy", "backup_sepolicy", "status_lock", "status_page")):
-                                  src = stub_selinux_policy_in_file(src)
+          if os.path.exists("kernel/power/wakeup.c") and "IPA_WS" not in rd("kernel/power/wakeup.c"):
+              wt = rd("kernel/power/wakeup.c")
+              blk = '\n\tif (ws && ws->name && (!strcmp(ws->name,"IPA_WS")||!strcmp(ws->name,"wlan_wake")||!strcmp(ws->name,"wlan_rx_wake")||!strcmp(ws->name,"wlan_ctrl_wake")||!strcmp(ws->name,"wlan_tx_wake")||!strcmp(ws->name,"qcom_rx_wakelock")||!strcmp(ws->name,"qcom_sap_wakelock")||!strcmp(ws->name,"NETLINK")||!strcmp(ws->name,"hal_bluetooth_lock")||!strcmp(ws->name,"bt_wake")||!strcmp(ws->name,"sensor_ind"))) return;\n'
+              wt = re.sub(r"(void\s+__pm_stay_awake\s*\(\s*struct\s+wakeup_source\s*\*\s*ws\s*\)\s*\{)", r"\1" + blk, wt, count=1)
+              wr("kernel/power/wakeup.c", ("#include <linux/string.h>\n" if "linux/string.h" not in wt else "") + wt)
 
-                              if has_flex_type_val and fn.endswith(".c") and ("type_val_to_struct" in src or "type_attr_map_array" in src):
-                                  if not has_attr_type_map:
-                                      src = re.sub(
-                                          r"^[ \t]*[^;{}#]*\battr_type_map_array\b[^;{}#]*;\s*\n?",
-                                          "",
-                                          src,
-                                          flags=re.M
-                                      )
-                                  src = re.sub(
-                                      r"&\s*([a-zA-Z_]\w*)\s*->\s*type_attr_map_array\s*\[\s*([^\[\]]+)\s*\]",
-                                      r"((struct ebitmap *)flex_array_get(\1->type_attr_map_array, \2))",
-                                      src
-                                  )
-                                  src = re.sub(
-                                      r"\b([a-zA-Z_]\w*)\s*->\s*type_attr_map_array\s*\[\s*([^\[\]]+)\s*\]",
-                                      r"(*((struct ebitmap *)flex_array_get(\1->type_attr_map_array, \2)))",
-                                      src
-                                  )
-                                  src = re.sub(
-                                      r"\b([a-zA-Z_]\w*)\s*->\s*type_val_to_struct\s*\[\s*([^\[\]]+)\s*\]",
-                                      r"((struct type_datum *)flex_array_get_ptr(\1->type_val_to_struct_array, \2))",
-                                      src
-                                  )
-                                  if "linux/flex_array.h" not in src:
-                                      src = "#include <linux/flex_array.h>\n" + src
+          tweaks = [
+              ("include/linux/jbd2.h", r"(#define\s+JBD2_DEFAULT_MAX_COMMIT_AGE\s+)5\b", r"\g<1>10"),
+              ("kernel/sched/walt.c", r"(sysctl_sched_walt_rotate_big_tasks\s*=\s*)0(\s*;)", r"\g<1>1\2"),
+              ("kernel/sched/cpufreq_walt.c", r"(\bpl\s*=\s*)(?:0|false)(\s*;)", r"\g<1>true\2"),
+              ("kernel/sched/cpufreq_schedutil.c", r"(\bpl\s*=\s*)(?:0|false)(\s*;)", r"\g<1>true\2"),
+              ("drivers/gpu/msm/kgsl_pwrctrl.c", r"(pwr->(?:bus_split|popp)\s*=\s*)true(\s*;)", r"\g<1>false\2"),
+              ("drivers/gpu/msm/kgsl_pwrctrl.c", r"(pwr->idle_timer\s*=\s*)\d+(\s*;)", r"\g<1>100\2"),
+              ("mm/vmscan.c", r"(int\s+vm_swappiness\s*=\s*)\d+(\s*;)", r"\g<1>40\2"),
+              ("mm/dcache.c", r"(int\s+sysctl_vfs_cache_pressure[^=]*=\s*)\d+(\s*;)", r"\g<1>75\2"),
+              ("mm/page-writeback.c", r"(int\s+vm_dirty_background_ratio\s*=\s*)\d+(\s*;)", r"\g<1>15\2"),
+              ("mm/page-writeback.c", r"(int\s+vm_dirty_ratio\s*=\s*)\d+(\s*;)", r"\g<1>30\2"),
+              ("mm/swap.c", r"(int\s+page_cluster\s*=\s*)\d+(\s*;)", r"\g<1>0\2"),
+              ("include/linux/mm.h", r"(#define\s+VM_MAX_READAHEAD\s+)\d+", r"\g<1>128"),
+              ("drivers/block/zram/zram_drv.c", r'(default_compressor\s*=\s*)"[^"]+"', r'\g<1>"lz4"'),
+          ]
+          for fp, rx, rp in tweaks:
+              if os.path.exists(fp): wr(fp, re.sub(rx, rp, rd(fp)))
 
-                              if fn == "sepolicy.c":
-                                  if not has_filename_trans_key:
-                                      def build_add_filename_trans_414(params):
-                                          if len(params) < 6:
-                                              return ""
-                                          p_db, p_s, p_t, p_c, p_o, p_def = params[:6]
-                                          inc_cnt = f"\t{p_db}->filename_trans_count++;\n" if has_filename_trans_count else ""
-                                          return (
-                                              "{\n"
-                                              "\tstruct type_datum *src, *tgt, *out;\n"
-                                              "\tstruct class_datum *cls;\n"
-                                              "\tstruct filename_trans key;\n"
-                                              "\tstruct filename_trans_datum *trans;\n"
-                                              "\tstruct filename_trans *new_key;\n\n"
-                                              f"\tsrc = hashtab_search({p_db}->p_types.table, {p_s});\n"
-                                              "\tif (!src) {\n"
-                                              f"\t\tpr_warn(\"source type %s does not exist\\n\", {p_s});\n"
-                                              "\t\treturn false;\n"
-                                              "\t}\n"
-                                              f"\ttgt = hashtab_search({p_db}->p_types.table, {p_t});\n"
-                                              "\tif (!tgt) {\n"
-                                              f"\t\tpr_warn(\"target type %s does not exist\\n\", {p_t});\n"
-                                              "\t\treturn false;\n"
-                                              "\t}\n"
-                                              f"\tcls = hashtab_search({p_db}->p_classes.table, {p_c});\n"
-                                              "\tif (!cls) {\n"
-                                              f"\t\tpr_warn(\"class %s does not exist\\n\", {p_c});\n"
-                                              "\t\treturn false;\n"
-                                              "\t}\n"
-                                              f"\tout = hashtab_search({p_db}->p_types.table, {p_def});\n"
-                                              "\tif (!out) {\n"
-                                              f"\t\tpr_warn(\"output type %s does not exist\\n\", {p_def});\n"
-                                              "\t\treturn false;\n"
-                                              "\t}\n\n"
-                                              "\tkey.stype = src->value;\n"
-                                              "\tkey.ttype = tgt->value;\n"
-                                              "\tkey.tclass = cls->value;\n"
-                                              f"\tkey.name = {p_o};\n\n"
-                                              f"\ttrans = hashtab_search({p_db}->filename_trans, &key);\n"
-                                              "\tif (trans) {\n"
-                                              "\t\ttrans->otype = out->value;\n"
-                                              "\t\treturn true;\n"
-                                              "\t}\n\n"
-                                              "\tnew_key = kzalloc(sizeof(*new_key), GFP_ATOMIC);\n"
-                                              "\tif (!new_key)\n"
-                                              "\t\treturn false;\n"
-                                              "\ttrans = kzalloc(sizeof(*trans), GFP_ATOMIC);\n"
-                                              "\tif (!trans) {\n"
-                                              "\t\tkfree(new_key);\n"
-                                              "\t\treturn false;\n"
-                                              "\t}\n"
-                                              "\tnew_key->stype = src->value;\n"
-                                              "\tnew_key->ttype = tgt->value;\n"
-                                              "\tnew_key->tclass = cls->value;\n"
-                                              f"\tnew_key->name = kstrdup({p_o}, GFP_ATOMIC);\n"
-                                              "\tif (!new_key->name) {\n"
-                                              "\t\tkfree(trans);\n"
-                                              "\t\tkfree(new_key);\n"
-                                              "\t\treturn false;\n"
-                                              "\t}\n"
-                                              "\ttrans->otype = out->value;\n"
-                                              f"\tif (hashtab_insert({p_db}->filename_trans, new_key, trans)) {{\n"
-                                              "\t\tkfree(new_key->name);\n"
-                                              "\t\tkfree(trans);\n"
-                                              "\t\tkfree(new_key);\n"
-                                              "\t\treturn false;\n"
-                                              "\t}\n"
-                                              + inc_cnt
-                                              + "\treturn true;\n"
-                                              "}"
-                                          )
-                                      src = replace_c_function_body(src, "add_filename_trans", build_add_filename_trans_414)
+          ek = glob.glob("drivers/**/*kcal*", recursive=True)
+          if ek:
+              for kf in ek:
+                  if kf.endswith((".c",".h")):
+                      kt = rd(kf)
+                      for k, v in [("red","256"),("green","254"),("blue","245"),("sat","275"),("val","252"),("cont","262")]:
+                          kt = re.sub(rf"(\.{k}\s*=\s*)\d+", rf"\g<1>{v}", kt)
+                          kt = re.sub(rf"(kcal_{k}\s*=\s*)\d+", rf"\g<1>{v}", kt)
+                      wr(kf, kt)
+          elif os.path.exists("drivers/gpu/drm/msm/sde/sde_hw_color_proc_v4.c") and os.path.exists("drivers/gpu/drm/msm/Makefile"):
+              wr("drivers/gpu/drm/msm/sde/sde_kcal_ctrl.h", "#ifndef _SDE_KCAL_CTRL_H\n#define _SDE_KCAL_CTRL_H\n#include <linux/types.h>\nstruct sde_kcal_data{u16 red,green,blue,min,sat,val,cont,hue;bool enable;};\nstruct sde_kcal_data *sde_kcal_get(void);\n#endif\n")
+              wr("drivers/gpu/drm/msm/sde/sde_kcal_ctrl.c", '#include <linux/module.h>\n#include <linux/platform_device.h>\n#include <linux/kernel.h>\n#include "sde_kcal_ctrl.h"\nstatic struct sde_kcal_data kcal_lut={.red=256,.green=254,.blue=245,.min=35,.sat=275,.val=252,.cont=262,.hue=0,.enable=true};\nstruct sde_kcal_data *sde_kcal_get(void){return &kcal_lut;}\nmodule_param_named(kcal_red,kcal_lut.red,ushort,0644);\nmodule_param_named(kcal_green,kcal_lut.green,ushort,0644);\nmodule_param_named(kcal_blue,kcal_lut.blue,ushort,0644);\nmodule_param_named(kcal_min,kcal_lut.min,ushort,0644);\nmodule_param_named(kcal_sat,kcal_lut.sat,ushort,0644);\nmodule_param_named(kcal_val,kcal_lut.val,ushort,0644);\nmodule_param_named(kcal_cont,kcal_lut.cont,ushort,0644);\nmodule_param_named(kcal_hue,kcal_lut.hue,ushort,0644);\nmodule_param_named(kcal_enable,kcal_lut.enable,bool,0644);\nstatic ssize_t kcal_store(struct device *d,struct device_attribute *a,const char *b,size_t c){int r,g,bl;if(sscanf(b,"%d %d %d",&r,&g,&bl)!=3)return -EINVAL;kcal_lut.red=clamp_t(int,r,kcal_lut.min,256);kcal_lut.green=clamp_t(int,g,kcal_lut.min,256);kcal_lut.blue=clamp_t(int,bl,kcal_lut.min,256);return c;}\nstatic ssize_t kcal_show(struct device *d,struct device_attribute *a,char *b){return scnprintf(b,PAGE_SIZE,"%d %d %d\\n",kcal_lut.red,kcal_lut.green,kcal_lut.blue);}\nstatic DEVICE_ATTR_RW(kcal);\nstatic int __init sde_kcal_ctrl_init(void){struct platform_device *p=platform_device_register_simple("kcal_ctrl",0,NULL,0);return IS_ERR(p)?PTR_ERR(p):device_create_file(&p->dev,&dev_attr_kcal);}\nlate_initcall(sde_kcal_ctrl_init);\n')
+              mk = rd("drivers/gpu/drm/msm/Makefile")
+              if "sde_kcal_ctrl.o" not in mk: wr("drivers/gpu/drm/msm/Makefile", mk + "\nmsm_drm-y += sde/sde_kcal_ctrl.o\n")
+              pt = rd("drivers/gpu/drm/msm/sde/sde_hw_color_proc_v4.c")
+              fm = re.search(r"void\s+sde_hw_dspp_pcc_v4\s*\([^)]*\)\s*\{", pt)
+              if fm and "drm_msm_pcc" in pt[fm.start():fm.start()+1500] and "sde_kcal_ctrl.h" not in pt:
+                  sub = pt[fm.start():]
+                  pm = re.search(r"(\b([a-zA-Z0-9_]+)\s*=\s*hw_cfg->payload\s*;)", sub)
+                  if pm:
+                      v = pm.group(2)
+                      hk = f"{pm.group(1)}\n\t{{struct sde_kcal_data *k=sde_kcal_get();static struct drm_msm_pcc kp;if(k&&k->enable){{s64 r=clamp_t(int,k->red,k->min,256),g=clamp_t(int,k->green,k->min,256),b=clamp_t(int,k->blue,k->min,256),sf=((s64)clamp_t(int,k->sat,128,383)-128)*32768/127,is=32768-sf,vc=((s64)clamp_t(int,k->val,128,383)*(s64)clamp_t(int,k->cont,128,383)*32768)/65025,sr=(r*vc)>>8,sg=(g*vc)>>8,sb=(b*vc)>>8,co=((255-(s64)clamp_t(int,k->cont,128,383))*16384)/255;memset(&kp,0,sizeof(kp));kp.r.r=(u32)(((((is*9798)>>15)+sf)*sr)>>15);kp.r.g=(u32)((((is*19235)>>15)*sr)>>15);kp.r.b=(u32)((((is*3735)>>15)*sr)>>15);kp.g.r=(u32)((((is*9798)>>15)*sg)>>15);kp.g.g=(u32)(((((is*19235)>>15)+sf)*sg)>>15);kp.g.b=(u32)((((is*3735)>>15)*sg)>>15);kp.b.r=(u32)((((is*9798)>>15)*sb)>>15);kp.b.g=(u32)((((is*19235)>>15)*sb)>>15);kp.b.b=(u32)(((((is*3735)>>15)+sf)*sb)>>15);kp.r.c=kp.g.c=kp.b.c=(u32)co;if({v}){{kp.r.r=(u32)(((s64)(s32){v}->r.r*(s64)(s32)kp.r.r)>>15);kp.g.g=(u32)(((s64)(s32){v}->g.g*(s64)(s32)kp.g.g)>>15);kp.b.b=(u32)(((s64)(s32){v}->b.b*(s64)(s32)kp.b.b)>>15);}}{v}=&kp;}}}}"
+                      wr("drivers/gpu/drm/msm/sde/sde_hw_color_proc_v4.c", '#include "sde_kcal_ctrl.h"\n' + pt[:fm.start()] + sub.replace(pm.group(1), hk, 1))
+          EOF
 
-                                  if has_flex_avtab_htable:
-                                      if "linux/flex_array.h" not in src:
-                                          src = "#include <linux/flex_array.h>\n" + src
-                                      htable_helper = (
-                                          "static inline int ksu_set_avtab_slot(struct flex_array *fa, unsigned int idx, struct avtab_node *ptr)\n"
-                                          "{\n"
-                                          "\treturn flex_array_put_ptr(fa, idx, ptr, GFP_ATOMIC);\n"
-                                          "}\n\n"
-                                          "static inline struct flex_array *ksu_alloc_avtab_htable_1(void)\n"
-                                          "{\n"
-                                          "\tstruct flex_array *fa = flex_array_alloc(sizeof(struct avtab_node *), 1, GFP_ATOMIC);\n"
-                                          "\tif (!fa)\n"
-                                          "\t\treturn NULL;\n"
-                                          "\tif (flex_array_prealloc(fa, 0, 1, GFP_ATOMIC)) {\n"
-                                          "\t\tflex_array_free(fa);\n"
-                                          "\t\treturn NULL;\n"
-                                          "\t}\n"
-                                          "\tksu_set_avtab_slot(fa, 0, NULL);\n"
-                                          "\treturn fa;\n"
-                                          "}\n\n"
-                                      )
-                                      inc_matches = list(re.finditer(r"^\s*#include\s+[<\"][^>\"]+[>\"]", src, re.M))
-                                      if inc_matches:
-                                          last_inc = inc_matches[-1].end()
-                                          src = src[:last_inc] + "\n" + htable_helper + src[last_inc:]
-                                      else:
-                                          src = htable_helper + src
+      - name: Configure & Build Kernel
+        run: |
+          export ARCH=arm64 SUBARCH=arm64
+          sed -i 's/^EXTRAVERSION =.*/EXTRAVERSION =/' Makefile
+          rm -f localversion*
+          python3 -c 'import os; p="scripts/setlocalversion"; os.path.exists(p) and open(p,"w").write(open(p).read().replace("${scm:++}",""))'
+          [ -f arch/arm64/configs/vendor/xiaomi/miatoll_defconfig ] && DEFCONFIG="vendor/xiaomi/miatoll_defconfig" || DEFCONFIG="miatoll_defconfig"
+          make O=out ARCH=arm64 $DEFCONFIG
 
-                                      src = re.sub(
-                                          r"([a-zA-Z_][\w\.\->]*\bhtable)\s*=\s*(?:kcalloc|kzalloc|kmalloc)\s*\([^;]+\)\s*;",
-                                          r"\1 = ksu_alloc_avtab_htable_1();",
-                                          src
-                                      )
-                                      src = re.sub(
-                                          r"([a-zA-Z_][\w\.\->]*\bhtable)\s*\[\s*([^\[\]]+)\s*\]\s*=\s*([^;]+)\s*;",
-                                          r"ksu_set_avtab_slot(\1, \2, \3);",
-                                          src
-                                      )
-                                      src = re.sub(
-                                          r"([a-zA-Z_][\w\.\->]*\bhtable)\s*\[\s*([^\[\]]+)\s*\]",
-                                          r"((struct avtab_node *)flex_array_get_ptr(\1, \2))",
-                                          src
-                                      )
+          ./scripts/config --file out/.config \
+            -e OVERLAY_FS -e KALLSYMS -e KALLSYMS_ALL -d LOCALVERSION_AUTO --set-str LOCALVERSION "-${KERNEL_NAME}" \
+            -e LTO_NONE -d LTO_CLANG -d THINLTO -e ARM64_LSE_ATOMICS -e ARM64_VHE -e ARM64_CRYPTO \
+            -e COMPAT -e ARMV8_DEPRECATED -e SWP_EMULATION -e CP15_BARRIER_EMULATION -e SETEND_EMULATION \
+            -e HZ_300 -d HZ_100 -d HZ_250 -d HZ_1000 -e WQ_POWER_EFFICIENT_DEFAULT \
+            -e EXT4_FS -e EXT4_FS_POSIX_ACL -e EXT4_FS_SECURITY -e JBD2 -e F2FS_FS \
+            -e MD -e BLK_DEV_DM -e DM_CRYPT -e DM_VERITY -e DM_VERITY_FEC -e DM_INIT -e DM_UEVENT \
+            -e SCHED_WALT -e CPU_FREQ_GOV_WALT -e SCHED_TUNE \
+            -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e DEFAULT_BBR -d DEFAULT_CUBIC -e NET_SCH_FQ -e DEFAULT_FQ --set-str DEFAULT_TCP_CONG "bbr" \
+            -e MQ_IOSCHED_KYBER -e SCSI_MQ_DEFAULT -e ZRAM -e ZSMALLOC -e CRYPTO_LZ4 -e CRYPTO_LZ4HC -e COMPACTION -e PSI \
+            -d DEBUG_INFO -d FTRACE -d FUNCTION_TRACER -d SCHED_DEBUG -d SCHEDSTATS -d SLUB_DEBUG -d PROVE_LOCKING -d DEBUG_SPINLOCK -d DEBUG_MUTEXES -d DEBUG_LOCK_ALLOC -d STACKTRACE
 
-                                  if has_flex_type_val:
-                                      def build_add_type_414(params):
-                                          if len(params) < 2:
-                                              return ""
-                                          p_db, p_name = params[:2]
-                                          attr_expr = params[2] if len(params) >= 3 else "false"
-                                          return (
-                                              "{\n"
-                                              f"\tstruct type_datum *type = hashtab_search({p_db}->p_types.table, {p_name});\n"
-                                              "\tchar *key;\n"
-                                              "\tu32 value, i;\n"
-                                              "\tstruct flex_array *new_val_to_struct;\n"
-                                              "\tstruct flex_array *new_type_attr_map;\n"
-                                              "\tstruct ebitmap new_eb;\n\n"
-                                              "\tif (type) {\n"
-                                              f"\t\tpr_warn(\"Type %s already exists\\n\", {p_name});\n"
-                                              "\t\treturn true;\n"
-                                              "\t}\n\n"
-                                              f"\tvalue = ++{p_db}->p_types.nprim;\n"
-                                              "\ttype = kzalloc(sizeof(struct type_datum), GFP_ATOMIC);\n"
-                                              "\tif (!type)\n"
-                                              "\t\treturn false;\n\n"
-                                              "\ttype->primary = 1;\n"
-                                              "\ttype->value = value;\n"
-                                              f"\ttype->attribute = {attr_expr};\n\n"
-                                              f"\tkey = kstrdup({p_name}, GFP_ATOMIC);\n"
-                                              "\tif (!key) {\n"
-                                              "\t\tkfree(type);\n"
-                                              "\t\treturn false;\n"
-                                              "\t}\n\n"
-                                              f"\tif (hashtab_insert({p_db}->p_types.table, key, type)) {{\n"
-                                              "\t\tkfree(key);\n"
-                                              "\t\tkfree(type);\n"
-                                              "\t\treturn false;\n"
-                                              "\t}\n\n"
-                                              "\tnew_val_to_struct = flex_array_alloc(sizeof(struct type_datum *), value, GFP_ATOMIC);\n"
-                                              "\tif (!new_val_to_struct)\n"
-                                              "\t\treturn false;\n"
-                                              "\tif (flex_array_prealloc(new_val_to_struct, 0, value, GFP_ATOMIC)) {\n"
-                                              "\t\tflex_array_free(new_val_to_struct);\n"
-                                              "\t\treturn false;\n"
-                                              "\t}\n"
-                                              "\tfor (i = 0; i < value - 1; i++) {\n"
-                                              f"\t\tvoid *p = flex_array_get_ptr({p_db}->type_val_to_struct_array, i);\n"
-                                              "\t\tflex_array_put_ptr(new_val_to_struct, i, p, GFP_ATOMIC);\n"
-                                              "\t}\n"
-                                              "\tflex_array_put_ptr(new_val_to_struct, value - 1, type, GFP_ATOMIC);\n"
-                                              f"\tflex_array_free({p_db}->type_val_to_struct_array);\n"
-                                              f"\t{p_db}->type_val_to_struct_array = new_val_to_struct;\n\n"
-                                              "\tnew_type_attr_map = flex_array_alloc(sizeof(struct ebitmap), value, GFP_ATOMIC);\n"
-                                              "\tif (!new_type_attr_map)\n"
-                                              "\t\treturn false;\n"
-                                              "\tif (flex_array_prealloc(new_type_attr_map, 0, value, GFP_ATOMIC)) {\n"
-                                              "\t\tflex_array_free(new_type_attr_map);\n"
-                                              "\t\treturn false;\n"
-                                              "\t}\n"
-                                              "\tfor (i = 0; i < value - 1; i++) {\n"
-                                              f"\t\tstruct ebitmap *eb = flex_array_get({p_db}->type_attr_map_array, i);\n"
-                                              "\t\tif (eb)\n"
-                                              "\t\t\tflex_array_put(new_type_attr_map, i, eb, GFP_ATOMIC);\n"
-                                              "\t}\n"
-                                              "\tebitmap_init(&new_eb);\n"
-                                              "\tebitmap_set_bit(&new_eb, value - 1, 1);\n"
-                                              "\tflex_array_put(new_type_attr_map, value - 1, &new_eb, GFP_ATOMIC);\n"
-                                              f"\tflex_array_free({p_db}->type_attr_map_array);\n"
-                                              f"\t{p_db}->type_attr_map_array = new_type_attr_map;\n\n"
-                                              "\treturn true;\n"
-                                              "}"
-                                          )
-                                      src = replace_c_function_body(src, "add_type", build_add_type_414)
+          [ -f arch/arm64/kernel/vdso32/Makefile ] && grep -q "config COMPAT_VDSO" arch/arm64/Kconfig 2>/dev/null && ./scripts/config --file out/.config -e COMPAT_VDSO
+          for cfg in $(grep -rhE "config (CRYPTO_.*_ARM64_CE|EXT4_ENCRYPTION|FS_ENCRYPTION|EROFS_FS|DM_(LINEAR|ANDROID_VERITY|VERITY_AVB|BOW|SNAPSHOT)|.*DEFAULT.*KYBER|.*KCAL|.*(ADRENO_IDLER|GPU_BOOST))" arch/arm64/crypto/ fs/ drivers/md/ block/ drivers/ drivers/gpu/ 2>/dev/null | awk '{print $2}'); do
+            ./scripts/config --file out/.config -e "$cfg"
+          done
+          grep -q "config ZRAM_DEF_COMP_LZ4" drivers/block/zram/Kconfig 2>/dev/null && ./scripts/config --file out/.config -e ZRAM_DEF_COMP_LZ4
+          grep -q "config CPU_FREQ_DEFAULT_GOV_WALT" drivers/cpufreq/Kconfig 2>/dev/null && ./scripts/config --file out/.config -e CPU_FREQ_DEFAULT_GOV_WALT -d CPU_FREQ_DEFAULT_GOV_SCHEDUTIL
 
-                              if fn == "rules.c":
-                                  notify_fn = (
-                                      "#include <linux/spinlock.h>\n"
-                                      + ('#include "netlabel.h"\n' if netlbl_call and '"netlabel.h"' not in src else "")
-                                      + "static void ksu_selinux_notify_policyload(u32 seqno)\n"
-                                      "{\n"
-                                      f"\t{avc_reset_call}\n"
-                                      "\tselnl_notify_policyload(seqno);\n"
-                                      f"\t{status_update_call}\n"
-                                      + (f"\t{netlbl_call}\n" if netlbl_call else "")
-                                      + "}\n\n"
-                                  )
-                                  first_fn = re.search(r"^[a-zA-Z_][\w\s\*]*\b(?:apply_kernelsu_rules|handle_sepolicy)\s*\(", src, re.M)
-                                  if first_fn:
-                                      src = src[:first_fn.start()] + notify_fn + src[first_fn.start():]
-                                  else:
-                                      src = notify_fn + src
+          python3 - << 'EOF'
+          import os, re
+          ktxt = "\n".join(open(os.path.join(r, fn), encoding="utf-8", errors="ignore").read() for r, _, fs in os.walk("drivers/kernelsu", followlinks=True) for fn in fs if fn.startswith("Kconfig"))
+          syms = re.findall(r"^\s*(?:menu)?config\s+([A-Z0-9_]+)", ktxt, re.M)
+          deps = {t for m in re.finditer(r"^\s*depends on\s+(.+)$", ktxt, re.M) for t in re.findall(r"\b[A-Z][A-Z0-9_]{2,}\b", m.group(1)) if not t.startswith("KSU") and t not in ("EXPERIMENTAL","BROKEN","KPM")}
+          pfx = tuple([f"CONFIG_{s}=" for s in syms] + [f"# CONFIG_{s} " for s in syms] + ["CONFIG_KSU","# CONFIG_KSU","CONFIG_KPM","# CONFIG_KPM"])
+          lines = [l for l in open("out/.config").read().splitlines() if not l.startswith(pfx)] + ["CONFIG_KSU=y", "# CONFIG_KPM is not set"] + [f"CONFIG_{d}=y" for d in sorted(deps)]
+          for s in syms:
+              if s in ("KSU","KPM"): continue
+              if "MANUAL" in s: lines.append(f"CONFIG_{s}=y")
+              elif any(k in s for k in ("KPROBE","SYSCALL","KPM")): lines.append(f"# CONFIG_{s} is not set")
+          open("out/.config", "w").write("\n".join(lines) + "\n")
+          EOF
 
-                                  src = strip_if_blocks_matching(
-                                      src,
-                                      r"\b(?:backup_sepolicy|old_pol|pol|ksu_set_original_types|ksu_advance_original_types)\b"
-                                  )
-                                  src = re.sub(
-                                      r"\bdb\s*=\s*&(?:old_pol|pol)->policydb\s*;",
-                                      "db = &selinux_state.ss->policydb;",
-                                      src
-                                  )
-                                  src = re.sub(
-                                      r"^[ \t]*[^;{}#]*\b(?:struct\s+selinux_policy|backup_sepolicy|old_pol|ksu_dup_sepolicy|ksu_destroy_sepolicy|ksu_set_original_types|ksu_advance_original_types)\b[^;{}#]*;\s*\n?",
-                                      "",
-                                      src,
-                                      flags=re.M
-                                  )
-                                  src = re.sub(
-                                      r"^[ \t]*[^;{}#]*\bpol\b\s*(?:=|->)[^;{}#]*;\s*\n?",
-                                      "",
-                                      src,
-                                      flags=re.M
-                                  )
-                                  src = re.sub(r"^[ \t]*[^\n;]*->latest_granting\b[^;]*;\s*\n?", "", src, flags=re.M)
-                                  src = re.sub(r"^[ \t]*synchronize_rcu\s*\(\s*\)\s*;\s*\n?", "", src, flags=re.M)
-                                  src = re.sub(r"^[ \t]*reset_avc_and_notify\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
-                                  src = re.sub(r"^[ \t]*avc_ss_reset\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
-                                  src = re.sub(r"^[ \t]*selnl_notify_policyload\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
-                                  src = re.sub(r"^[ \t]*selinux_status_update_policyload\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
-                                  src = re.sub(r"^[ \t]*selinux_netlbl_cache_invalidate\s*\([^;]*\)\s*;\s*\n?", "", src, flags=re.M)
-                                  src = re.sub(r"^([ \t]*out_free\s*:)[ \t]*$", r"\1\n\t(void)0;", src, flags=re.M)
+          make O=out ARCH=arm64 olddefconfig
+          grep -q "^CONFIG_KSU=y" out/.config || { echo "Error: CONFIG_KSU tidak aktif!"; exit 1; }
+          grep -q "^CONFIG_MQ_IOSCHED_KYBER=y" out/.config && python3 -c 'p="block/elevator.c"; open(p,"w").write(open(p).read().replace("\"mq-deadline\"","\"kyber\"",1))'
+          [[ "$(make -s O=out ARCH=arm64 kernelrelease)" != *"-${KERNEL_NAME}" ]] && sed -i "s/^EXTRAVERSION =.*/EXTRAVERSION = -${KERNEL_NAME}/" Makefile
 
-                                  lock_pat = re.compile(r"^[ \t]*mutex_lock\s*\(\s*&selinux_state\.policy_mutex\s*\)\s*;", re.M)
-                                  while True:
-                                      lm = lock_pat.search(src)
-                                      if not lm:
-                                          break
-                                      preceding = src[:lm.start()]
-                                      fn_matches = list(re.finditer(r"^[a-zA-Z_][\w\s\*]*\b[a-zA-Z_]\w*\s*\([^;{}]*\)\s*\{", preceding, re.M))
-                                      is_void_fn = False
-                                      if fn_matches:
-                                          fn_sig = fn_matches[-1].group(0)
-                                          is_void_fn = bool(re.match(r"^(?:static\s+)?void\b", fn_sig.strip()))
-                                      ret_err = "return;" if is_void_fn else "return -EINVAL;"
-                                      repl_lock = (
-                                          "\tbool ksu_pol_updated = false;\n"
-                                          "\tu32 ksu_seqno = 0;\n"
-                                          "\tif (!selinux_state.initialized || !selinux_state.ss)\n"
-                                          f"\t\t{ret_err}\n"
-                                          "\twrite_lock_irq(&selinux_state.ss->policy_rwlock);"
-                                      )
-                                      src = src[:lm.start()] + repl_lock + src[lm.end():]
+          set -o pipefail
+          if ! make -j$(nproc --all) O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS="-mtune=cortex-a76 -Wno-error" KBUILD_BUILD_USER="${BUILD_USER}" KBUILD_BUILD_HOST="${BUILD_HOST}" 2>&1 | tee build.log; then
+            grep -n -C 2 -E "(: error:|: fatal error:|undefined reference to|Error [12]|\] Error )" build.log | tail -n 80 || true
+            exit 1
+          fi
 
-                                  src = re.sub(
-                                      r"^[ \t]*rcu_assign_pointer\s*\(\s*selinux_state\.policy\s*,[^;]*\)\s*;",
-                                      "\tksu_seqno = ++selinux_state.ss->latest_granting;\n"
-                                      "\tksu_pol_updated = true;",
-                                      src,
-                                      flags=re.M
-                                  )
-                                  src = re.sub(
-                                      r"^[ \t]*mutex_unlock\s*\(\s*&selinux_state\.policy_mutex\s*\)\s*;",
-                                      "\twrite_unlock_irq(&selinux_state.ss->policy_rwlock);\n"
-                                      "\tif (ksu_pol_updated)\n"
-                                      "\t\tksu_selinux_notify_policyload(ksu_seqno);",
-                                      src,
-                                      flags=re.M
-                                  )
+      - name: Pack AnyKernel3 & Upload Kernel Zip
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          for img in Image.gz-dtb Image.gz Image; do
+            [ -f "out/arch/arm64/boot/$img" ] && cp "out/arch/arm64/boot/$img" AnyKernel3/ && break
+          done
+          ls AnyKernel3/Image* >/dev/null 2>&1 || { echo "Error: Image tidak ditemukan"; exit 1; }
+          [ -f out/arch/arm64/boot/dtbo.img ] && cp out/arch/arm64/boot/dtbo.img AnyKernel3/
+          [ -f out/arch/arm64/boot/dtb.img ] && cp out/arch/arm64/boot/dtb.img AnyKernel3/
+          if [ -f AnyKernel3/anykernel.sh ]; then
+            sed -i "s/^kernel\.string=.*/kernel.string=${KERNEL_NAME} by ${BUILD_USER}/" AnyKernel3/anykernel.sh
+            sed -i 's/^BLOCK=.*/BLOCK=auto;/' AnyKernel3/anykernel.sh
+            sed -i 's/^IS_SLOT_DEVICE=.*/IS_SLOT_DEVICE=auto;/' AnyKernel3/anykernel.sh
+          fi
+          ZIP_NAME="${KERNEL_NAME}-miatoll-$(TZ='Asia/Jakarta' date +%d%m%Y)-$(git rev-parse --short=7 HEAD).zip"
+          (cd AnyKernel3 && zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder)
+          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
+          KVER=$(cat out/include/config/kernel.release 2>/dev/null || echo "4.14.357-NeZhaV1")
+          MD5_HASH=$(md5sum "$ZIP_NAME" | awk '{print $1}')
+          ZIP_SIZE=$(du -h "$ZIP_NAME" | cut -f1)
+          echo "### Build Selesai: \`$ZIP_NAME\` ($ZIP_SIZE) | Kernel: \`$KVER\` | MD5: \`$MD5_HASH\`" >> $GITHUB_STEP_SUMMARY
+          if [ -n "$BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
+            curl -fsSL -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" \
+              -F chat_id="${CHAT_ID}" -F document=@"${ZIP_NAME}" -F parse_mode="HTML" \
+              -F caption="🚀 <b>${KERNEL_NAME} Build Succeeded!</b>%0A🐧 <code>${KVER}</code> | 📦 ${ZIP_SIZE}%0A🔐 MD5: <code>${MD5_HASH}</code>" || true
+          fi
 
-                          if ".handle_inode_event" in src and "ksu_handle_event_compat" not in src:
-                              compat_fsnotify = (
-                                  "#include <linux/version.h>\n"
-                                  "#include <linux/dcache.h>\n"
-                                  "#include <linux/fsnotify_backend.h>\n"
-                                  "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)\n"
-                                  "static int ksu_handle_event_compat(struct fsnotify_group *group,\n"
-                                  "\t\t\t\t   struct inode *inode,\n"
-                                  "\t\t\t\t   struct fsnotify_mark *inode_mark,\n"
-                                  "\t\t\t\t   struct fsnotify_mark *fanotify_mark,\n"
-                                  "\t\t\t\t   u32 mask, const void *data, int data_type,\n"
-                                  "\t\t\t\t   const unsigned char *file_name, u32 cookie,\n"
-                                  "\t\t\t\t   struct fsnotify_iter_info *iter_info)\n"
-                                  "{\n"
-                                  "\tstruct qstr qname;\n"
-                                  "\tif (!file_name)\n"
-                                  "\t\treturn 0;\n"
-                                  "\tqname = (struct qstr)QSTR_INIT(file_name, strlen((const char *)file_name));\n"
-                                  "\treturn ksu_handle_inode_event(inode_mark, mask,\n"
-                                  "\t\t\t\t      data_type == FSNOTIFY_EVENT_INODE ? (struct inode *)data : NULL,\n"
-                                  "\t\t\t\t      inode, &qname, cookie);\n"
-                                  "}\n"
-                                  "#endif\n"
-                                  "#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 18, 0)\n"
-                                  "static inline int ksu_fsnotify_add_inode_mark(struct fsnotify_mark *mark,\n"
-                                  "\t\t\t\t\t      struct inode *inode, int allow_dups)\n"
-                                  "{\n"
-                                  "\treturn fsnotify_add_mark(mark, inode, NULL, allow_dups);\n"
-                                  "}\n"
-                                  "#define fsnotify_add_inode_mark ksu_fsnotify_add_inode_mark\n"
-                                  "#endif\n\n"
-                              )
-                              src = re.sub(
-                                  r"((?:static\s+)?const\s+struct\s+fsnotify_ops\b)",
-                                  compat_fsnotify + r"\1",
-                                  src,
-                                  count=1
-                              )
-                              src = re.sub(
-                                  r"\.handle_inode_event\s*=\s*ksu_handle_inode_event",
-                                  ".handle_event = ksu_handle_event_compat",
-                                  src
-                              )
-
-                          extra_incs = []
-                          extra_defs = []
-
-                          if any(sym in src for sym in ("_ratelimited", "DEFINE_RATELIMIT_STATE", "__ratelimit")) and "linux/ratelimit.h" not in src:
-                              extra_incs.append("#include <linux/ratelimit.h>")
-
-                          if any(sym in src for sym in uaccess_syms) and "linux/uaccess.h" not in src:
-                              extra_incs.append("#include <linux/uaccess.h>")
-
-                          if any(sym in src for sym in ("put_task_struct", "get_task_struct", "init_task", "tasklist_lock")) and "linux/sched/task.h" not in src:
-                              extra_incs.append("#include <linux/sched/task.h>")
-
-                          if any(sym in src for sym in ("task_pgrp", "task_session", "for_each_process", "do_each_thread", "send_sig", "force_sig", "signal_pending", "fatal_signal_pending")) and "linux/sched/signal.h" not in src:
-                              extra_incs.append("#include <linux/sched/signal.h>")
-
-                          if any(sym in src for sym in ("get_task_mm", "mmput", "mmgrab", "mmdrop")) and "linux/sched/mm.h" not in src:
-                              extra_incs.append("#include <linux/sched/mm.h>")
-
-                          if any(sym in src for sym in ("change_pid", "PIDTYPE_PGID", "PIDTYPE_SID", "find_vpid", "pid_task")) and "linux/pid
+      - name: Upload Kernel Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_NAME }}
