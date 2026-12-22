@@ -453,12 +453,12 @@ jobs:
                       code = "struct selinux_policy;\n" + code
 
               sig_pat = re.compile(
-                  r"^[ \t]*((?:(?:static|inline|__init|__exit|__always_inline|noinline)\s+)*[a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\([^;{}]*\)\s*\{",
+                  r"^[ \t]*((?:(?:static|inline|__init|__exit|__always_inline|noinline|__maybe_unused|__cold)\s+)*[a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\([^;{}]*\)\s*\{",
                   re.M
               )
               pos_search = 0
               bad_tokens = re.compile(
-                  r"\b(?:selinux_policy|backup_sepolicy|sidtab|policy_mutex|policydb_loaded_version)\b|selinux_state\s*\.\s*policy\b"
+                  r"\b(?:selinux_policy|backup_sepolicy|sidtab|policy_mutex|policydb_loaded_version|status_lock|status_page)\b|selinux_state\s*\.\s*policy\b"
               )
               while True:
                   m = sig_pat.search(code, pos_search)
@@ -476,15 +476,15 @@ jobs:
                   full_fn = code[m.start():brace_end + 1]
                   if bad_tokens.search(full_fn):
                       clean_ret = re.sub(
-                          r"\b(?:static|inline|__init|__exit|__always_inline|noinline|const|volatile)\b",
+                          r"\b(?:static|inline|__init|__exit|__always_inline|noinline|__maybe_unused|__cold|const|volatile)\b",
                           "",
                           ret_type
                       ).strip()
                       if "*" in clean_ret:
                           ret_stmt = "return NULL;"
-                      elif clean_ret == "void":
+                      elif re.search(r"\bvoid\b", clean_ret):
                           ret_stmt = "return;"
-                      elif clean_ret == "bool":
+                      elif re.search(r"\bbool\b", clean_ret):
                           ret_stmt = "return false;"
                       elif "init" in fn_name:
                           ret_stmt = "return 0;"
@@ -650,8 +650,34 @@ jobs:
                                   src = strip_decls_and_funcs_with_token(src, "ksu_destroy_sepolicy")
                                   src = strip_decls_and_funcs_with_token(src, "ksu_set_original_types")
                                   src = strip_decls_and_funcs_with_token(src, "ksu_advance_original_types")
-                              elif any(tok in src for tok in ("selinux_policy", "selinux_state.policy", "backup_sepolicy")):
+                              elif any(tok in src for tok in ("selinux_policy", "selinux_state.policy", "backup_sepolicy", "status_lock", "status_page")):
                                   src = stub_selinux_policy_in_file(src)
+
+                              if has_flex_type_val and fn.endswith(".c") and ("type_val_to_struct" in src or "type_attr_map_array" in src):
+                                  if not has_attr_type_map:
+                                      src = re.sub(
+                                          r"^[ \t]*[^;{}#]*\battr_type_map_array\b[^;{}#]*;\s*\n?",
+                                          "",
+                                          src,
+                                          flags=re.M
+                                      )
+                                  src = re.sub(
+                                      r"&\s*([a-zA-Z_]\w*)\s*->\s*type_attr_map_array\s*\[\s*([^\[\]]+)\s*\]",
+                                      r"((struct ebitmap *)flex_array_get(\1->type_attr_map_array, \2))",
+                                      src
+                                  )
+                                  src = re.sub(
+                                      r"\b([a-zA-Z_]\w*)\s*->\s*type_attr_map_array\s*\[\s*([^\[\]]+)\s*\]",
+                                      r"(*((struct ebitmap *)flex_array_get(\1->type_attr_map_array, \2)))",
+                                      src
+                                  )
+                                  src = re.sub(
+                                      r"\b([a-zA-Z_]\w*)\s*->\s*type_val_to_struct\s*\[\s*([^\[\]]+)\s*\]",
+                                      r"((struct type_datum *)flex_array_get_ptr(\1->type_val_to_struct_array, \2))",
+                                      src
+                                  )
+                                  if "linux/flex_array.h" not in src:
+                                      src = "#include <linux/flex_array.h>\n" + src
 
                               if fn == "sepolicy.c":
                                   if not has_filename_trans_key:
@@ -726,11 +752,9 @@ jobs:
                                           )
                                       src = replace_c_function_body(src, "add_filename_trans", build_add_filename_trans_414)
 
-                                  if has_flex_type_val or has_flex_avtab_htable:
+                                  if has_flex_avtab_htable:
                                       if "linux/flex_array.h" not in src:
                                           src = "#include <linux/flex_array.h>\n" + src
-
-                                  if has_flex_avtab_htable:
                                       htable_helper = (
                                           "static inline int ksu_set_avtab_slot(struct flex_array *fa, unsigned int idx, struct avtab_node *ptr)\n"
                                           "{\n"
@@ -842,29 +866,6 @@ jobs:
                                               "}"
                                           )
                                       src = replace_c_function_body(src, "add_type", build_add_type_414)
-
-                                      if not has_attr_type_map:
-                                          src = re.sub(
-                                              r"^[ \t]*[^;{}#]*\battr_type_map_array\b[^;{}#]*;\s*\n?",
-                                              "",
-                                              src,
-                                              flags=re.M
-                                          )
-                                      src = re.sub(
-                                          r"&\s*([a-zA-Z_]\w*)\s*->\s*type_attr_map_array\s*\[\s*([^\[\]]+)\s*\]",
-                                          r"((struct ebitmap *)flex_array_get(\1->type_attr_map_array, \2))",
-                                          src
-                                      )
-                                      src = re.sub(
-                                          r"\b([a-zA-Z_]\w*)\s*->\s*type_attr_map_array\s*\[\s*([^\[\]]+)\s*\]",
-                                          r"(*((struct ebitmap *)flex_array_get(\1->type_attr_map_array, \2)))",
-                                          src
-                                      )
-                                      src = re.sub(
-                                          r"\b([a-zA-Z_]\w*)\s*->\s*type_val_to_struct\s*\[\s*([^\[\]]+)\s*\]",
-                                          r"((struct type_datum *)flex_array_get_ptr(\1->type_val_to_struct_array, \2))",
-                                          src
-                                      )
 
                               if fn == "rules.c":
                                   notify_fn = (
