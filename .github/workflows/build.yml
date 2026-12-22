@@ -728,13 +728,14 @@ jobs:
                                           stub_blocks.append(make_stub_fn(ret_raw, fn_name, params_raw))
 
                                       ext_var_pat = re.compile(
-                                          r"^\s*extern\s+([^;()]+?)\b([a-zA-Z_]\w*)\s*;",
+                                          r"^\s*extern\s+([^;()]+?)\b([a-zA-Z_]\w*(?:\s*\[[^\]]*\])?)\s*;",
                                           re.M
                                       )
                                       for vm in ext_var_pat.finditer(h_txt):
                                           v_type = vm.group(1).strip()
                                           v_name = vm.group(2).strip()
-                                          if v_name not in seen_fns:
+                                          base_v = re.split(r"[\s\[]", v_name)[0]
+                                          if base_v not in seen_fns:
                                               var_defs.append(f"{v_type} {v_name};")
 
                                   header_part = (
@@ -1120,6 +1121,23 @@ jobs:
 
                           if any(sym in src for sym in ("change_pid", "PIDTYPE_PGID", "PIDTYPE_SID", "find_vpid", "pid_task")) and "linux/pid.h" not in src:
                               extra_incs.append("#include <linux/pid.h>")
+
+                          if "mmap_read_lock" in src and "#ifndef mmap_read_lock" not in src:
+                              extra_defs.append(
+                                  "#ifndef mmap_read_lock\n"
+                                  "#define mmap_read_lock(mm) down_read(&(mm)->mmap_sem)\n"
+                                  "#define mmap_read_unlock(mm) up_read(&(mm)->mmap_sem)\n"
+                                  "#define mmap_write_lock(mm) down_write(&(mm)->mmap_sem)\n"
+                                  "#define mmap_write_unlock(mm) up_write(&(mm)->mmap_sem)\n"
+                                  "#endif"
+                              )
+
+                          if "kfree_sensitive" in src and "#ifndef kfree_sensitive" not in src:
+                              extra_defs.append(
+                                  "#ifndef kfree_sensitive\n"
+                                  "#define kfree_sensitive(p) kzfree(p)\n"
+                                  "#endif"
+                              )
 
                           if not has_ktime_boottime_ns and "ktime_get_boottime_ns" in src and "#ifndef ktime_get_boottime_ns" not in src:
                               extra_defs.append(
