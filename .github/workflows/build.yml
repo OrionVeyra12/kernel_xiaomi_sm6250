@@ -269,6 +269,47 @@ jobs:
                   write_file(ksu_kc, ktxt_new)
                   print(f"Set default Kconfig hook choice to {m_sym}")
 
+          def patch_access_ok_2args(code):
+              pat = re.compile(r"\baccess_ok\s*\(")
+              pos = 0
+              while True:
+                  m = pat.search(code, pos)
+                  if not m:
+                      break
+                  open_paren = m.end() - 1
+                  depth = 0
+                  i = open_paren
+                  comma_positions = []
+                  in_str = None
+                  while i < len(code):
+                      ch = code[i]
+                      if in_str:
+                          if ch == "\\" and i + 1 < len(code):
+                              i += 2
+                              continue
+                          if ch == in_str:
+                              in_str = None
+                      else:
+                          if ch in ('"', "'"):
+                              in_str = ch
+                          elif ch == "(":
+                              depth += 1
+                          elif ch == ")":
+                              depth -= 1
+                              if depth == 0:
+                                  break
+                          elif ch == "," and depth == 1:
+                              comma_positions.append(i)
+                      i += 1
+                  if i < len(code) and depth == 0 and len(comma_positions) == 1:
+                      inner = code[open_paren + 1:i]
+                      repl = f"access_ok(VERIFY_READ, {inner})"
+                      code = code[:m.start()] + repl + code[i + 1:]
+                      pos = m.start() + len(repl)
+                  else:
+                      pos = m.end()
+              return code
+
           def find_matching_brace(text, open_pos):
               depth = 0
               pos = open_pos
@@ -1367,7 +1408,7 @@ jobs:
                                   src = inject_block + "\n" + src
 
                           if "access_ok(" in src:
-                              src = re.sub(r"\baccess_ok\s*\(\s*([^,()]+)\s*,\s*([^,()]+)\s*\)", r"access_ok(VERIFY_READ, \1, \2)", src)
+                              src = patch_access_ok_2args(src)
 
                           if "force_sig(" in src:
                               src = re.sub(r"\bforce_sig\s*\(\s*([^,()]+)\s*\)", r"force_sig(\1, current)", src)
@@ -1931,26 +1972,37 @@ jobs:
             ./scripts/config --file out/.config -e "$cfg"
           done
 
-          # Aktifkan CONFIG_KSU dan paksa Manual Hook aktif setelah olddefconfig
+          # Aktifkan CONFIG_KSU, paksa Manual Hook aktif, dan matikan KPM setelah olddefconfig
           python3 - << 'EOF'
-          import re
+          import os, re
 
-          with open("drivers/kernelsu/Kconfig", "r") as f:
-              ktxt = f.read()
-          ksu_syms = re.findall(r"^\s*(?:menu)?config\s+(KSU[A-Z0-9_]*)", ktxt, re.M)
+          ktxt = ""
+          for root, _, files in os.walk("drivers/kernelsu", followlinks=True):
+              for fn in files:
+                  if fn.startswith("Kconfig"):
+                      with open(os.path.join(root, fn), "r", encoding="utf-8", errors="ignore") as f:
+                          ktxt += f.read() + "\n"
+
+          ksu_syms = re.findall(r"^\s*(?:menu)?config\s+([A-Z0-9_]+)", ktxt, re.M)
           deps = set()
           for m in re.finditer(r"^\s*depends on\s+(.+)$", ktxt, re.M):
               for tok in re.findall(r"\b[A-Z][A-Z0-9_]{2,}\b", m.group(1)):
-                  if not tok.startswith("KSU") and tok not in ("EXPERIMENTAL", "BROKEN"):
+                  if not tok.startswith("KSU") and tok not in ("EXPERIMENTAL", "BROKEN", "KPM"):
                       deps.add(tok)
 
+          strip_prefixes = tuple(
+              [f"CONFIG_{s}=" for s in ksu_syms]
+              + [f"# CONFIG_{s} " for s in ksu_syms]
+              + ["CONFIG_KSU", "# CONFIG_KSU", "CONFIG_KPM", "# CONFIG_KPM"]
+          )
           with open("out/.config", "r") as f:
-              cfg_lines = [l for l in f.read().splitlines() if not l.startswith(("CONFIG_KSU", "# CONFIG_KSU"))]
+              cfg_lines = [l for l in f.read().splitlines() if not l.startswith(strip_prefixes)]
           cfg_lines.append("CONFIG_KSU=y")
+          cfg_lines.append("# CONFIG_KPM is not set")
           for d in sorted(deps):
               cfg_lines.append(f"CONFIG_{d}=y")
           for sym in ksu_syms:
-              if sym == "KSU":
+              if sym in ("KSU", "KPM"):
                   continue
               if "MANUAL" in sym:
                   cfg_lines.append(f"CONFIG_{sym}=y")
@@ -1963,7 +2015,7 @@ jobs:
           make O=out ARCH=arm64 olddefconfig
 
           echo "=== Verifikasi Konfigurasi SukiSU Nova ==="
-          grep -E "^CONFIG_(KSU|OVERLAY_FS)" out/.config || true
+          grep -E "^(# )?CONFIG_(KSU|KPM|OVERLAY_FS)" out/.config || true
           grep -q "^CONFIG_KSU=y" out/.config || { echo "Error: CONFIG_KSU tidak aktif!"; exit 1; }
 
           if grep -q "^CONFIG_MQ_IOSCHED_KYBER=y" out/.config; then
