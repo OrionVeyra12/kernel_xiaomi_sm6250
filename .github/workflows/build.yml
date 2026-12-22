@@ -437,6 +437,65 @@ jobs:
                       pos_search = brace_end + 1
               return code
 
+          def scan_c_tokens(code):
+              n = len(code)
+              i = 0
+              while i < n:
+                  if code[i] == "/" and i + 1 < n and code[i + 1] == "/":
+                      start = i
+                      i += 2
+                      while i < n and code[i] != "\n":
+                          i += 1
+                      yield ("comment", start, i)
+                  elif code[i] == "/" and i + 1 < n and code[i + 1] == "*":
+                      start = i
+                      i += 2
+                      while i + 1 < n and not (code[i] == "*" and code[i + 1] == "/"):
+                          i += 1
+                      i = min(n, i + 2)
+                      yield ("comment", start, i)
+                  elif code[i] == '"':
+                      start = i
+                      i += 1
+                      while i < n:
+                          if code[i] == "\\":
+                              i += 2
+                              continue
+                          if code[i] == '"':
+                              i += 1
+                              break
+                          i += 1
+                      yield ("string", start, i)
+                  elif code[i] == "'":
+                      start = i
+                      i += 1
+                      while i < n:
+                          if code[i] == "\\":
+                              i += 2
+                              continue
+                          if code[i] == "'":
+                              i += 1
+                              break
+                          i += 1
+                      yield ("char", start, i)
+                  elif code[i] == "#" and code[code.rfind("\n", 0, i) + 1:i].strip() == "":
+                      start = i
+                      while i < n:
+                          if code[i] == "\n":
+                              bs = i - 1
+                              while bs >= start and code[bs] == "\r":
+                                  bs -= 1
+                              if bs >= start and code[bs] == "\\":
+                                  i += 1
+                                  continue
+                              i += 1
+                              break
+                          i += 1
+                      yield ("preproc", start, i)
+                  else:
+                      yield ("code", i, i + 1)
+                      i += 1
+
           def stub_selinux_policy_in_file(code):
               code = re.sub(
                   r"^[ \t]*(?:extern\s+|static\s+)?[^\n{};]*\b(?:struct\s+selinux_policy|backup_sepolicy)\b[^\n{};]*;\s*\n?",
@@ -444,57 +503,99 @@ jobs:
                   code,
                   flags=re.M
               )
+              fwd_decls = "\nstruct selinux_policy;\nstruct sidtab;\nstruct sidtab_entry;\n"
               if "struct selinux_policy;" not in code:
                   inc_matches = list(re.finditer(r"^\s*#include\s+[<\"][^>\"]+[>\"]", code, re.M))
                   if inc_matches:
                       last_inc = inc_matches[-1].end()
-                      code = code[:last_inc] + "\nstruct selinux_policy;\n" + code[last_inc:]
+                      code = code[:last_inc] + fwd_decls + code[last_inc:]
                   else:
-                      code = "struct selinux_policy;\n" + code
+                      code = fwd_decls + code
 
-              sig_pat = re.compile(
-                  r"^[ \t]*((?:(?:static|inline|__init|__exit|__always_inline|noinline|__maybe_unused|__cold)\s+)*[a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\([^;{}]*\)\s*\{",
-                  re.M
-              )
-              pos_search = 0
               bad_tokens = re.compile(
                   r"\b(?:selinux_policy|backup_sepolicy|sidtab|policy_mutex|policydb_loaded_version|status_lock|status_page)\b|selinux_state\s*\.\s*policy\b"
               )
-              while True:
-                  m = sig_pat.search(code, pos_search)
-                  if not m:
-                      break
-                  ret_type = m.group(1).strip()
-                  fn_name = m.group(2).strip()
-                  if fn_name in ("if", "for", "while", "switch", "return", "sizeof", "typeof"):
-                      pos_search = m.end()
+
+              depth = 0
+              stmt_start = 0
+              last_non_ws = ""
+              in_target_fn = False
+              fn_stmt_start = 0
+              fn_brace_open = -1
+              edits = []
+
+              for kind, s, e in scan_c_tokens(code):
+                  if kind in ("comment", "string", "char"):
                       continue
-                  brace_start = m.end() - 1
-                  brace_end = find_matching_brace(code, brace_start)
-                  if brace_end == -1:
-                      break
-                  full_fn = code[m.start():brace_end + 1]
-                  if bad_tokens.search(full_fn):
-                      clean_ret = re.sub(
-                          r"\b(?:static|inline|__init|__exit|__always_inline|noinline|__maybe_unused|__cold|const|volatile)\b",
-                          "",
-                          ret_type
-                      ).strip()
-                      if "*" in clean_ret:
-                          ret_stmt = "return NULL;"
-                      elif re.search(r"\bvoid\b", clean_ret):
-                          ret_stmt = "return;"
-                      elif re.search(r"\bbool\b", clean_ret):
-                          ret_stmt = "return false;"
-                      elif "init" in fn_name:
-                          ret_stmt = "return 0;"
+                  if kind == "preproc":
+                      if depth == 0:
+                          stmt_start = e
+                          last_non_ws = ""
+                      continue
+
+                  ch = code[s]
+                  if ch == "{":
+                      if depth == 0 and last_non_ws == ")":
+                          in_target_fn = True
+                          fn_stmt_start = stmt_start
+                          fn_brace_open = s
+                      depth += 1
+                      last_non_ws = "{"
+                  elif ch == "}":
+                      if depth > 0:
+                          depth -= 1
+                      if depth == 0:
+                          if in_target_fn:
+                              full_fn = code[fn_stmt_start:e]
+                              if bad_tokens.search(full_fn):
+                                  header = code[fn_stmt_start:fn_brace_open]
+                                  p_depth = 0
+                                  param_open = -1
+                                  for idx in range(fn_brace_open - 1, fn_stmt_start - 1, -1):
+                                      c2 = code[idx]
+                                      if c2 == ")":
+                                          p_depth += 1
+                                      elif c2 == "(":
+                                          p_depth -= 1
+                                          if p_depth == 0:
+                                              param_open = idx
+                                              break
+                                  pre_params = code[fn_stmt_start:param_open] if param_open != -1 else header
+                                  fn_m = re.search(r"([a-zA-Z_]\w*)\s*$", pre_params)
+                                  fn_name = fn_m.group(1) if fn_m else ""
+                                  ret_raw = pre_params[:fn_m.start()] if fn_m else pre_params
+                                  clean_ret = re.sub(
+                                      r"\b(?:static|inline|__init|__exit|__always_inline|noinline|__maybe_unused|__cold|__used|const|volatile)\b",
+                                      "",
+                                      ret_raw
+                                  ).strip()
+                                  if "*" in clean_ret:
+                                      ret_stmt = "return NULL;"
+                                  elif re.search(r"\bvoid\b", clean_ret):
+                                      ret_stmt = "return;"
+                                  elif re.search(r"\bbool\b", clean_ret):
+                                      ret_stmt = "return false;"
+                                  elif "init" in fn_name:
+                                      ret_stmt = "return 0;"
+                                  else:
+                                      ret_stmt = "return -EOPNOTSUPP;"
+                                  edits.append((fn_brace_open, e, f"{{\n\t{ret_stmt}\n}}"))
+                              in_target_fn = False
+                          stmt_start = e
+                          last_non_ws = ""
                       else:
-                          ret_stmt = "return -EOPNOTSUPP;"
-                      replacement = f"{{\n\t{ret_stmt}\n}}"
-                      code = code[:brace_start] + replacement + code[brace_end + 1:]
-                      pos_search = brace_start + len(replacement)
-                  else:
-                      pos_search = brace_end + 1
+                          last_non_ws = "}"
+                  elif ch == ";":
+                      if depth == 0:
+                          stmt_start = e
+                          last_non_ws = ""
+                      else:
+                          last_non_ws = ";"
+                  elif not ch.isspace():
+                      last_non_ws = ch
+
+              for b_open, b_close, repl in reversed(edits):
+                  code = code[:b_open] + repl + code[b_close:]
               return code
 
           def stub_cache_functions(code):
