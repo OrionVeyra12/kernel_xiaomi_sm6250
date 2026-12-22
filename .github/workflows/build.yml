@@ -706,6 +706,7 @@ jobs:
                                       seen_fns.add(fn_name)
                                       stub_blocks.append(make_stub_fn(ret_raw, fn_name, params_raw))
 
+                                  var_defs = []
                                   hide_h = os.path.join(os.path.dirname(fp), "selinux_hide.h")
                                   if os.path.exists(hide_h):
                                       h_txt = re.sub(r"/\*.*?\*/", "", read_file(hide_h), flags=re.S)
@@ -726,12 +727,23 @@ jobs:
                                           seen_fns.add(fn_name)
                                           stub_blocks.append(make_stub_fn(ret_raw, fn_name, params_raw))
 
+                                      ext_var_pat = re.compile(
+                                          r"^\s*extern\s+([^;()]+?)\b([a-zA-Z_]\w*)\s*;",
+                                          re.M
+                                      )
+                                      for vm in ext_var_pat.finditer(h_txt):
+                                          v_type = vm.group(1).strip()
+                                          v_name = vm.group(2).strip()
+                                          if v_name not in seen_fns:
+                                              var_defs.append(f"{v_type} {v_name};")
+
                                   header_part = (
                                       "#include <linux/types.h>\n"
                                       "#include <linux/errno.h>\n"
                                       "struct selinux_policy;\n\n"
                                       + "\n".join(inc_lines)
                                       + "\n\n"
+                                      + ("\n".join(var_defs) + "\n\n" if var_defs else "")
                                   )
                                   src = header_part + "\n".join(stub_blocks)
                                   print(f"Replaced selinux_hide.c with clean Linux 4.14 stubs ({len(seen_fns)} functions)")
