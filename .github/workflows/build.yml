@@ -939,8 +939,17 @@ jobs:
                           if any(sym in src for sym in uaccess_syms) and "linux/uaccess.h" not in src:
                               extra_incs.append("#include <linux/uaccess.h>")
 
-                          if ("put_task_struct" in src or "get_task_struct" in src) and "linux/sched/task.h" not in src:
+                          if any(sym in src for sym in ("put_task_struct", "get_task_struct", "init_task", "tasklist_lock")) and "linux/sched/task.h" not in src:
                               extra_incs.append("#include <linux/sched/task.h>")
+
+                          if any(sym in src for sym in ("task_pgrp", "task_session", "for_each_process", "do_each_thread", "send_sig", "force_sig", "signal_pending", "fatal_signal_pending")) and "linux/sched/signal.h" not in src:
+                              extra_incs.append("#include <linux/sched/signal.h>")
+
+                          if any(sym in src for sym in ("get_task_mm", "mmput", "mmgrab", "mmdrop")) and "linux/sched/mm.h" not in src:
+                              extra_incs.append("#include <linux/sched/mm.h>")
+
+                          if any(sym in src for sym in ("change_pid", "PIDTYPE_PGID", "PIDTYPE_SID", "find_vpid", "pid_task")) and "linux/pid.h" not in src:
+                              extra_incs.append("#include <linux/pid.h>")
 
                           if not has_ktime_boottime_ns and "ktime_get_boottime_ns" in src and "#ifndef ktime_get_boottime_ns" not in src:
                               extra_defs.append(
