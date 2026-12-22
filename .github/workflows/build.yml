@@ -1103,6 +1103,9 @@ jobs:
                           extra_incs = []
                           extra_defs = []
 
+                          if any(sym in src for sym in ("_ratelimited", "DEFINE_RATELIMIT_STATE", "__ratelimit")) and "linux/ratelimit.h" not in src:
+                              extra_incs.append("#include <linux/ratelimit.h>")
+
                           if any(sym in src for sym in uaccess_syms) and "linux/uaccess.h" not in src:
                               extra_incs.append("#include <linux/uaccess.h>")
 
