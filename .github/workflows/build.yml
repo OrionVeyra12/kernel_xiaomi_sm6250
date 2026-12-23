@@ -362,7 +362,7 @@ jobs:
                                   def b_at(p):
                                       if len(p) < 2: return ""
                                       db, nm = p[:2]; ae = p[2] if len(p) >= 3 else "false"
-                                      return f"{{\n\tstruct type_datum *type=hashtab_search({db}->p_types.table,{nm}); char *key; u32 val,i; struct flex_array *nv,*na; struct ebitmap eb;\n\tif(type) return true;\n\tval=++{db}->p_types.nprim; type=kzalloc(sizeof(*type),GFP_ATOMIC);\n\tif(!type) return false;\n\ttype->primary=1; type->value=val; type->attribute={ae}; key=kstrdup({nm},GFP_ATOMIC);\n\tif(!key){{ kfree(type); return false; }}\n\tif(hashtab_insert({db}->p_types.table,key,type)){{ kfree(key); kfree(type); return false; }}\n\tnv=flex_array_alloc(sizeof(struct type_datum *),val,GFP_ATOMIC);\n\tif(!nv||flex_array_prealloc(nv,0,val,GFP_ATOMIC)){{ if(nv)flex_array_free(nv); return false; }}\n\tfor(i=0;i<val-1;i++) flex_array_put_ptr(nv,i,flex_array_get_ptr({db}->type_val_to_struct_array,i),GFP_ATOMIC);\n\tflex_array_put_ptr(nv,val-1,type,GFP_ATOMIC); flex_array_free({db}->type_val_to_struct_array); {db}->type_val_to_struct_array=nv;\n\tna=flex_array_alloc(sizeof(struct ebitmap),val,GFP_ATOMIC);\n\tif(!na||flex_array_prealloc(na,0,val,GFP_ATOMIC)){{ if(na)flex_array_free(na); return false; }}\n\tfor(i=0;i<val-1;i++){{ struct ebitmap *e=flex_array_get({db}->type_attr_map_array,i); if(e)flex_array_put(na,i,e,GFP_ATOMIC); }}\n\tebitmap_init(&eb); ebitmap_set_bit(&eb,val-1,1); flex_array_put(na,val-1,&eb,GFP_ATOMIC); flex_array_free({db}->type_attr_map_array); {db}->type_attr_map_array=na;\n\treturn true;\n}}"
+                                      return f"{{\n\tstruct type_datum *type=hashtab_search({db}->p_types.table,{nm}); char *key; u32 val,i; struct flex_array *nv,*na; struct ebitmap eb;\n\tif(type) return true;\n\tval=++{db}->p_types.nprim; type=kzalloc(sizeof(*type),GFP_ATOMIC);\n\tif(!type) return false;\n\ttype->primary=1; type->value=val; type->attribute={ae}; key=kstrdup({nm},GFP_ATOMIC);\n\tif(!key){{ kfree(type); return false; }}\n\tif(hashtab_insert({db}->p_types.table,key,type)){{ kfree(key); kfree(type); return false; }}\n\tnv=flex_array_alloc(sizeof(struct type_datum *),val,GFP_ATOMIC);\n\tif(!nv||flex_array_prealloc(nv,0,val,GFP_ATOMIC)){{ if(nv)flex_array_free(nv); return false; }}\n\tfor(i=0;i<val-1;i++){{ void *tp=flex_array_get_ptr({db}->type_val_to_struct_array,i); flex_array_put_ptr(nv,i,tp,GFP_ATOMIC); }}\n\tflex_array_put_ptr(nv,val-1,type,GFP_ATOMIC); flex_array_free({db}->type_val_to_struct_array); {db}->type_val_to_struct_array=nv;\n\tna=flex_array_alloc(sizeof(struct ebitmap),val,GFP_ATOMIC);\n\tif(!na||flex_array_prealloc(na,0,val,GFP_ATOMIC)){{ if(na)flex_array_free(na); return false; }}\n\tfor(i=0;i<val-1;i++){{ struct ebitmap *e=flex_array_get({db}->type_attr_map_array,i); if(e)flex_array_put(na,i,e,GFP_ATOMIC); }}\n\tebitmap_init(&eb); ebitmap_set_bit(&eb,val-1,1); flex_array_put(na,val-1,&eb,GFP_ATOMIC); flex_array_free({db}->type_attr_map_array); {db}->type_attr_map_array=na;\n\treturn true;\n}}"
                                   src = repl_fn_body(src, "add_type", b_at)
 
                           if fn == "rules.c":
@@ -464,7 +464,7 @@ jobs:
                   ns += "\n#include <linux/uaccess.h>\nint path_mount(const char *dev,struct path *p,const char *tp,unsigned long fl,void *dp){char *b=(char *)__get_free_page(GFP_KERNEL),*dn;mm_segment_t o;long r;if(!b)return -ENOMEM;dn=d_path(p,b,PAGE_SIZE);if(IS_ERR(dn)){free_page((unsigned long)b);return PTR_ERR(dn);}o=get_fs();set_fs(KERNEL_DS);r=do_mount(dev,(const char __user *)dn,tp,fl,dp);set_fs(o);free_page((unsigned long)b);return (int)r;}\n"
               wr("fs/namespace.c", ns)
 
-          wr("kernel/ksu_compat_414.c", "#include <linux/compiler.h>\n#include <linux/types.h>\n#include <linux/fs.h>\n#include <linux/syscalls.h>\n#include <linux/seccomp.h>\n#include <linux/sched.h>\n#include <asm/ptrace.h>\n#ifndef CONFIG_ARCH_HAS_SYSCALL_WRAPPER\nlong __arm64_sys_close(const struct pt_regs *r){return sys_close((unsigned int)r->regs[0]);}\nlong __arm64_sys_unshare(const struct pt_regs *r){return sys_unshare((unsigned long)r->regs[0]);}\nlong __arm64_sys_setns(const struct pt_regs *r){return sys_setns((int)r->regs[0],(int)r->regs[1]);}\n#endif\nvoid seccomp_filter_release(struct task_struct *t){#ifdef CONFIG_SECCOMP_FILTER\nput_seccomp_filter(t);t->seccomp.filter=NULL;\n#endif\n}\n__weak int ksu_handle_faccessat(int *d,const char __user **f,int *m,int *fl){return 0;}\n__weak int ksu_handle_vfs_read(struct file **f,char __user **b,size_t *c,loff_t **p){return 0;}\n__weak int ksu_handle_stat(int *d,const char __user **f,int *fl){return 0;}\n")
+          wr("kernel/ksu_compat_414.c", "#include <linux/compiler.h>\n#include <linux/types.h>\n#include <linux/fs.h>\n#include <linux/syscalls.h>\n#include <linux/seccomp.h>\n#include <linux/sched.h>\n#include <asm/ptrace.h>\n#ifndef CONFIG_ARCH_HAS_SYSCALL_WRAPPER\nlong __arm64_sys_close(const struct pt_regs *r){return sys_close((unsigned int)r->regs[0]);}\nlong __arm64_sys_unshare(const struct pt_regs *r){return sys_unshare((unsigned long)r->regs[0]);}\nlong __arm64_sys_setns(const struct pt_regs *r){return sys_setns((int)r->regs[0],(int)r->regs[1]);}\n#endif\nvoid seccomp_filter_release(struct task_struct *t){\n#ifdef CONFIG_SECCOMP_FILTER\nput_seccomp_filter(t);t->seccomp.filter=NULL;\n#endif\n}\n__weak int ksu_handle_faccessat(int *d,const char __user **f,int *m,int *fl){return 0;}\n__weak int ksu_handle_vfs_read(struct file **f,char __user **b,size_t *c,loff_t **p){return 0;}\n__weak int ksu_handle_stat(int *d,const char __user **f,int *fl){return 0;}\n")
           if os.path.exists("kernel/Makefile") and "ksu_compat_414.o" not in rd("kernel/Makefile"):
               wr("kernel/Makefile", rd("kernel/Makefile") + "\nobj-$(CONFIG_KSU) += ksu_compat_414.o\n")
           EOF
@@ -574,11 +574,37 @@ jobs:
           grep -q "^CONFIG_MQ_IOSCHED_KYBER=y" out/.config && python3 -c 'p="block/elevator.c"; open(p,"w").write(open(p).read().replace("\"mq-deadline\"","\"kyber\"",1))'
           [[ "$(make -s O=out ARCH=arm64 kernelrelease)" != *"-${KERNEL_NAME}" ]] && sed -i "s/^EXTRAVERSION =.*/EXTRAVERSION = -${KERNEL_NAME}/" Makefile
 
-          set -o pipefail
-          if ! make -j$(nproc --all) O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS="-mtune=cortex-a76 -Wno-error" KBUILD_BUILD_USER="${BUILD_USER}" KBUILD_BUILD_HOST="${BUILD_HOST}" 2>&1 | tee build.log; then
-            grep -n -C 2 -E "(: error:|: fatal error:|undefined reference to|Error [12]|\] Error )" build.log | tail -n 80 || true
-            exit 1
-          fi
+          set +e
+          make -j$(nproc --all) O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS="-mtune=cortex-a76 -Wno-error" KBUILD_BUILD_USER="${BUILD_USER}" KBUILD_BUILD_HOST="${BUILD_HOST}" > build.log 2>&1
+          RC=$?
+          set -e
+
+          python3 - << 'EOF'
+          import re
+          errs, warns = [], []
+          with open("build.log", encoding="utf-8", errors="ignore") as f:
+              for l in f:
+                  s = l.strip().replace("../", "")
+                  if re.search(r":\d+(?::\d+)?:\s*(?:fatal )?error:|undefined reference to", s) and s not in errs:
+                      errs.append(s)
+                  elif re.search(r":\d+(?::\d+)?:\s*warning:", s) and ("kernelsu" in s or "ksu_compat" in s or "sde_kcal" in s) and s not in warns:
+                      warns.append(s)
+          print(f"\n=== RINGKASAN WARNING ({len(warns)}) ===")
+          for w in warns[:25]: print(" -", w)
+          if errs:
+              print(f"\n=== RINGKASAN ERROR ({len(errs)}) ===")
+              for e in errs[:30]:
+                  print(" !", e)
+                  print(f"::error::{e}")
+          EOF
+          [ $RC -eq 0 ] || exit $RC
+
+      - name: Upload Build Log (Jika Gagal)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-error
+          path: build.log
 
       - name: Pack AnyKernel3 & Upload Kernel Zip
         env:
