@@ -532,7 +532,7 @@ jobs:
           export ARCH=arm64 SUBARCH=arm64
           sed -i 's/^EXTRAVERSION =.*/EXTRAVERSION =/' Makefile
           rm -f localversion*
-          python3 -c 'import os; p="scripts/setlocalversion"; os.path.exists(p) and open(p,"w").write(open(p).read().replace("${scm:++}",""))'
+          python3 -c 'import os; p="scripts/setlocalversion"; t=open(p).read() if os.path.exists(p) else None; t is not None and open(p,"w").write(t.replace("${scm:++}",""))'
           [ -f arch/arm64/configs/vendor/xiaomi/miatoll_defconfig ] && DEFCONFIG="vendor/xiaomi/miatoll_defconfig" || DEFCONFIG="miatoll_defconfig"
           make O=out ARCH=arm64 $DEFCONFIG
 
@@ -571,7 +571,7 @@ jobs:
 
           make O=out ARCH=arm64 CC=clang olddefconfig
           grep -q "^CONFIG_KSU=y" out/.config || { echo "Error: CONFIG_KSU tidak aktif!"; exit 1; }
-          grep -q "^CONFIG_MQ_IOSCHED_KYBER=y" out/.config && python3 -c 'p="block/elevator.c"; open(p,"w").write(open(p).read().replace("\"mq-deadline\"","\"kyber\"",1))'
+          grep -q "^CONFIG_MQ_IOSCHED_KYBER=y" out/.config && python3 -c 'p="block/elevator.c"; t=open(p).read(); open(p,"w").write(t.replace("\"mq-deadline\"","\"kyber\"",1))'
           [[ "$(make -s O=out ARCH=arm64 kernelrelease)" != *"-${KERNEL_NAME}" ]] && sed -i "s/^EXTRAVERSION =.*/EXTRAVERSION = -${KERNEL_NAME}/" Makefile
 
           set +e
