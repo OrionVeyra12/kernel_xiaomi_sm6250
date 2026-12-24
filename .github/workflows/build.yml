@@ -569,7 +569,7 @@ jobs:
           open("out/.config", "w").write("\n".join(lines) + "\n")
           EOF
 
-          make O=out ARCH=arm64 olddefconfig
+          make O=out ARCH=arm64 CC=clang olddefconfig
           grep -q "^CONFIG_KSU=y" out/.config || { echo "Error: CONFIG_KSU tidak aktif!"; exit 1; }
           grep -q "^CONFIG_MQ_IOSCHED_KYBER=y" out/.config && python3 -c 'p="block/elevator.c"; open(p,"w").write(open(p).read().replace("\"mq-deadline\"","\"kyber\"",1))'
           [[ "$(make -s O=out ARCH=arm64 kernelrelease)" != *"-${KERNEL_NAME}" ]] && sed -i "s/^EXTRAVERSION =.*/EXTRAVERSION = -${KERNEL_NAME}/" Makefile
@@ -585,7 +585,7 @@ jobs:
           with open("build.log", encoding="utf-8", errors="ignore") as f:
               for l in f:
                   s = l.strip().replace("../", "")
-                  if re.search(r":\d+(?::\d+)?:\s*(?:fatal )?error:|undefined reference to", s) and s not in errs:
+                  if re.search(r":\d+(?::\d+)?:\s*(?:fatal )?error:|^(?:ld\.lld|lld|ld|[\w-]+-ld):\s*error:|undefined (?:reference to|symbol:)|^make(?:\[\d+\])?:\s*\*\*\*", s) and s not in errs:
                       errs.append(s)
                   elif re.search(r":\d+(?::\d+)?:\s*warning:", s) and ("kernelsu" in s or "ksu_compat" in s or "sde_kcal" in s) and s not in warns:
                       warns.append(s)
