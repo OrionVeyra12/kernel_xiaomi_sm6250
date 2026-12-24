@@ -169,6 +169,22 @@ jobs:
               "#ifdef CONFIG_KSU\n\tksu_handle_input_handle_event(&type, &code, &value);\n#endif\n\n",
               insert_after=False,
           )
+
+          # Linux 4.14 defines FUSE_SUPER_MAGIC locally in fs/fuse/inode.c (not uapi/linux/magic.h)
+          hideapps = "KernelSU/kernel/extension/hideapps.c"
+          if os.path.exists(hideapps):
+              ht = rd(hideapps)
+              if "FUSE_SUPER_MAGIC" in ht and "#ifndef FUSE_SUPER_MAGIC" not in ht:
+                  anchor = "#ifndef SDCARDFS_SUPER_MAGIC\n"
+                  if anchor not in ht:
+                      sys.exit("Error: anchor SDCARDFS_SUPER_MAGIC tidak ditemukan di hideapps.c")
+                  ht = ht.replace(
+                      anchor,
+                      "#ifndef FUSE_SUPER_MAGIC\n#define FUSE_SUPER_MAGIC 0x65735546\n#endif\n" + anchor,
+                      1,
+                  )
+                  wr(hideapps, ht)
+                  print("[ok]   hideapps.c: FUSE_SUPER_MAGIC")
           EOF
 
       - name: Tweaks Wakelock, KCAL, WALT, Adreno & Memory
