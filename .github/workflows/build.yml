@@ -394,14 +394,7 @@ jobs:
                       if "TWA_RESUME" in src and "#ifndef TWA_RESUME" not in src: defs.append("#ifndef TWA_RESUME\n#define TWA_RESUME true\n#define TWA_NONE false\n#endif")
 
                       if incs or defs:
-                          ib = "\n".join(incs + defs)
-                          d_if, top_end = 0, -1
-                          for lm in re.finditer(r"^.*$", src, re.M):
-                              st = lm.group(0).strip()
-                              if re.match(r"^#\s*(?:if|ifdef|ifndef)\b", st): d_if += 1
-                              elif re.match(r"^#\s*endif\b", st): d_if = max(0, d_if - 1)
-                              elif d_if == 0 and re.match(r"^#\s*include\s+[<\"][^>\"]+[>\"]", st): top_end = lm.end()
-                          src = (src[:top_end] + "\n" + ib + "\n" + src[top_end:]) if top_end != -1 else (ib + "\n" + src)
+                          src = "\n".join(incs + defs) + "\n" + src
                       if "access_ok(" in src: src = patch_access_ok(src)
                       if "force_sig(" in src: src = re.sub(r"\bforce_sig\s*\(\s*([^,()]+)\s*\)", r"force_sig(\1, current)", src)
                       pfx = ""
@@ -456,6 +449,11 @@ jobs:
           if os.path.exists("kernel/Makefile") and "ksu_compat_414.o" not in rd("kernel/Makefile"):
               wr("kernel/Makefile", rd("kernel/Makefile") + "\nobj-$(CONFIG_KSU) += ksu_compat_414.o\n")
           EOF
+
+          if [ -f drivers/kernelsu/manager/pkg_observer.c ]; then
+            grep -q "#define TWA_RESUME" drivers/kernelsu/manager/pkg_observer.c || { echo "Error: patch TWA_RESUME gagal terpasang"; exit 1; }
+            head -n 10 drivers/kernelsu/manager/pkg_observer.c
+          fi
 
       - name: Tweaks Wakelock, KCAL, WALT, Adreno & Memory
         run: |
