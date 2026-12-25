@@ -1,4 +1,4 @@
-name: Build InterStellar-V1
+name: Build InterStellar-V1 Kernel (miatoll)
 
 on:
   workflow_dispatch:
@@ -7,14 +7,18 @@ on:
         description: "Clean out directory before build"
         type: boolean
         default: true
+      sdclang_url:
+        description: "Opsional: URL langsung arsip/repo SDClang 14.1.5 (kosongkan untuk auto-detect)"
+        type: string
+        default: ""
 
 env:
   KERNEL_NAME: "InterStellar-V1"
+  BUILD_USER: "OrionVeyra"
+  BUILD_HOST: "ArchLinux"
   DEVICE: "miatoll"
   ARCH: "arm64"
   SUBARCH: "arm64"
-  # Sesuaikan URL mirror SDClang 14.1.5 dan repo AnyKernel3 kamu jika memakai fork pribadi
-  SDCLANG_URL: "https://github.com/ZyCromerZ/SDClang/releases/download/14.1.5-20220512/SDClang-14.1.5-20220512.tar.gz"
   ANYKERNEL_REPO: "https://github.com/osm0sis/AnyKernel3.git"
   ANYKERNEL_BRANCH: "master"
 
@@ -34,23 +38,56 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            bc bison build-essential ccache curl flex git \
+            bc bison build-essential ccache curl flex git jq \
             libncurses5 libtinfo5 libssl-dev libelf-dev \
             python3 python-is-python3 unzip wget zip zstd \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
       - name: Setup SDClang 14.1.5
         run: |
-          mkdir -p "$HOME/toolchains/sdclang"
-          wget -q --show-progress "$SDCLANG_URL" -O /tmp/sdclang.tar.gz
-          tar -xf /tmp/sdclang.tar.gz -C "$HOME/toolchains/sdclang" --strip-components=1
-          if [ ! -d "$HOME/toolchains/sdclang/bin" ]; then
-            SUBDIR=$(find "$HOME/toolchains/sdclang" -maxdepth 2 -name "bin" -type d | head -n 1)
-            if [ -n "$SUBDIR" ]; then
-              mv "$(dirname "$SUBDIR")"/* "$HOME/toolchains/sdclang/"
+          SDCLANG_DIR="$HOME/toolchains/sdclang"
+          mkdir -p "$SDCLANG_DIR"
+          CUSTOM_URL="${{ github.event.inputs.sdclang_url }}"
+
+          if [ -n "$CUSTOM_URL" ]; then
+            echo "Menggunakan URL manual: $CUSTOM_URL"
+            if [[ "$CUSTOM_URL" == *.git ]]; then
+              git clone --depth=1 "$CUSTOM_URL" "$SDCLANG_DIR"
+            else
+              curl -fL "$CUSTOM_URL" -o /tmp/sdclang.tar.gz
+              tar -xf /tmp/sdclang.tar.gz -C "$SDCLANG_DIR"
+            fi
+          else
+            # Auto-detect URL rilis SDClang 14.1.5 dari GitHub API ZyCromerZ/SDClang
+            RELEASE_URL=$(curl -s "https://api.github.com/repos/ZyCromerZ/SDClang/releases" \
+              | jq -r '.[].assets[].browser_download_url' \
+              | grep -E "14\.1\.5.*\.(tar\.gz|tar\.xz|zip)$" \
+              | head -n 1)
+
+            if [ -n "$RELEASE_URL" ]; then
+              echo "Mengunduh dari rilis: $RELEASE_URL"
+              curl -fL "$RELEASE_URL" -o /tmp/sdclang_archive
+              tar -xf /tmp/sdclang_archive -C "$SDCLANG_DIR" || unzip -q /tmp/sdclang_archive -d "$SDCLANG_DIR"
+            else
+              echo "Arsip rilis tidak ditemukan, mencoba git clone..."
+              git clone --depth=1 -b 14.1.5 https://github.com/ZyCromerZ/SDClang.git "$SDCLANG_DIR" \
+                || git clone --depth=1 https://github.com/ZyCromerZ/SDClang.git "$SDCLANG_DIR"
             fi
           fi
-          "$HOME/toolchains/sdclang/bin/clang" --version
+
+          # Rapikan struktur folder jika biner clang berada di dalam subfolder
+          if [ ! -f "$SDCLANG_DIR/bin/clang" ]; then
+            CLANG_BIN=$(find "$SDCLANG_DIR" -maxdepth 3 -name "clang" -type f | head -n 1)
+            if [ -z "$CLANG_BIN" ]; then
+              echo "ERROR: Binary clang tidak ditemukan di dalam $SDCLANG_DIR!"
+              exit 1
+            fi
+            BIN_PARENT=$(dirname "$(dirname "$CLANG_BIN")")
+            mv "$BIN_PARENT"/* "$SDCLANG_DIR/" 2>/dev/null || true
+          fi
+
+          chmod +x "$SDCLANG_DIR/bin/"*
+          "$SDCLANG_DIR/bin/clang" --version
 
       - name: Patch KernelSU-Next
         run: |
@@ -63,7 +100,6 @@ jobs:
           fi
           mkdir -p out
 
-          # Deteksi otomatis path defconfig miatoll
           if [ -f "arch/arm64/configs/vendor/xiaomi/miatoll_defconfig" ]; then
             DEFCONFIG="vendor/xiaomi/miatoll_defconfig"
           elif [ -f "arch/arm64/configs/cust_defconfig" ]; then
