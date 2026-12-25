@@ -577,7 +577,7 @@ jobs:
           [[ "$(make -s O=out ARCH=arm64 kernelrelease)" != *"-${KERNEL_NAME}" ]] && sed -i "s/^EXTRAVERSION =.*/EXTRAVERSION = -${KERNEL_NAME}/" Makefile
 
           set +e
-          make -j$(nproc --all) O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS="-mtune=cortex-a76.cortex-a55 -Wno-error" KBUILD_BUILD_USER="${BUILD_USER}" KBUILD_BUILD_HOST="${BUILD_HOST}" > build.log 2>&1
+          make -j$(nproc --all) O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS="-mtune=cortex-a76 -Wno-error" KBUILD_BUILD_USER="${BUILD_USER}" KBUILD_BUILD_HOST="${BUILD_HOST}" > build.log 2>&1
           RC=$?
           set -e
 
@@ -587,7 +587,7 @@ jobs:
           with open("build.log", encoding="utf-8", errors="ignore") as f:
               for l in f:
                   s = l.strip().replace("../", "")
-                  if re.search(r":\d+(?::\d+)?:\s*(?:fatal )?error:|undefined reference to|ld\.lld:\s*error:", s) and s not in errs:
+                  if re.search(r"(?::\d+(?::\d+)?|^clang(?:-\d+)?|ld\.lld):\s*(?:fatal )?error:|undefined reference to", s) and s not in errs:
                       errs.append(s)
                   elif re.search(r":\d+(?::\d+)?:\s*warning:", s) and ("kernelsu" in s or "ksu_compat" in s) and s not in warns:
                       warns.append(s)
