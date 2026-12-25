@@ -7,7 +7,7 @@ on:
 env:
   KERNEL_NAME: InterStellar-V1
   BUILD_USER: OrionVeyra
-  BUILD_HOST: ArchLinux
+  BUILD_HOST: Github
 
 jobs:
   build:
@@ -188,26 +188,69 @@ jobs:
                   else: pos = be + 1
               return s
 
+          def strip_cc(s):
+              return re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", " ", s)
+
           def stub_selinux_file(s):
-              s = re.sub(r"^[ \t]*(?:extern\s+|static\s+)?[^\n{};]*\b(?:struct\s+selinux_policy|backup_sepolicy)\b[^\n{};]*;\s*\n?", "", s, flags=re.M)
-              if "struct selinux_policy;" not in s:
-                  s = "struct selinux_policy;\n" + s
-              pat, pos = re.compile(r"^[ \t]*((?:(?:static|inline|__init|__exit|__always_inline|noinline|__maybe_unused|__cold)\s+)*[a-zA-Z_][\w\s\*]*?)\b([a-zA-Z_]\w*)\s*\([^;{}]*\)\s*\{", re.M), 0
               bad = re.compile(r"\b(?:selinux_policy|backup_sepolicy|sidtab|policy_mutex|policydb_loaded_version|status_lock|status_page)\b|selinux_state\s*\.\s*policy\b")
-              while True:
-                  m = pat.search(s, pos)
-                  if not m: break
-                  rt, fn = m.group(1).strip(), m.group(2).strip()
-                  if fn in ("if","for","while","switch","return","sizeof","typeof"): pos = m.end(); continue
-                  bs = m.end() - 1
-                  be = find_brace(s, bs)
-                  if be == -1: break
-                  if bad.search(s[m.start():be+1]):
+              i, n, d, q, bs = 0, len(s), 0, None, -1
+              blocks = []
+              while i < n:
+                  c = s[i]
+                  if q:
+                      if c == "\\" and i + 1 < n: i += 2; continue
+                      if c == q: q = None
+                  else:
+                      if s[i:i+2] == "//":
+                          nl = s.find("\n", i)
+                          i = n if nl == -1 else nl + 1
+                          continue
+                      if s[i:i+2] == "/*":
+                          ce = s.find("*/", i + 2)
+                          i = n if ce == -1 else ce + 2
+                          continue
+                      if c in ('"', "'"): q = c
+                      elif c == "{":
+                          if d == 0: bs = i
+                          d += 1
+                      elif c == "}":
+                          d -= 1
+                          if d == 0 and bs != -1:
+                              blocks.append((bs, i))
+                              bs = -1
+                  i += 1
+
+              for bs, be in reversed(blocks):
+                  j, pd, prev = bs - 1, 0, 0
+                  while j >= 0:
+                      ch = s[j]
+                      if ch == ")": pd += 1
+                      elif ch == "(": pd = max(0, pd - 1)
+                      elif pd == 0 and ch in ";{}":
+                          prev = j + 1
+                          break
+                      j -= 1
+                  hdr_lines = [ln for ln in s[prev:bs].splitlines() if not ln.lstrip().startswith("#")]
+                  hdr = strip_cc("\n".join(hdr_lines)).strip()
+                  if not hdr or "=" in hdr or "(" not in hdr:
+                      continue
+                  if re.match(r"^(?:typedef\s+)?(?:struct|union|enum)\b[^{()]*$", hdr):
+                      continue
+                  body = strip_cc(s[bs:be+1])
+                  if bad.search(hdr) or bad.search(body):
+                      p0 = hdr.find("(")
+                      prefix = hdr[:p0].strip()
+                      m_fn = re.search(r"([a-zA-Z_]\w*)\s*$", prefix)
+                      fn = m_fn.group(1) if m_fn else ""
+                      rt = prefix[:m_fn.start()].strip() if m_fn else ""
                       cr = re.sub(r"\b(?:static|inline|__init|__exit|__always_inline|noinline|__maybe_unused|__cold|const|volatile)\b", "", rt).strip()
                       st = "return NULL;" if "*" in cr else ("return;" if re.search(r"\bvoid\b", cr) else ("return false;" if re.search(r"\bbool\b", cr) else ("return 0;" if "init" in fn else "return -EOPNOTSUPP;")))
-                      rep = f"{{\n\t{st}\n}}"
-                      s, pos = s[:bs] + rep + s[be+1:], bs + len(rep)
-                  else: pos = be + 1
+                      s = s[:bs] + f"{{\n\t{st}\n}}" + s[be+1:]
+
+              s = re.sub(r"^[ \t]*(?:extern\s+|static\s+)?[^\n{};()]*\b(?:struct\s+selinux_policy|backup_sepolicy)\b[^\n{};()]*;\s*\n?", "", s, flags=re.M)
+              s = re.sub(r"\bstruct\s+selinux_policy\s*\*", "void *", s)
+              if "struct selinux_policy;" not in s:
+                  s = "struct selinux_policy;\n" + s
               return s
 
           def patch_access_ok(s):
@@ -452,6 +495,9 @@ jobs:
 
           if [ -f drivers/kernelsu/manager/pkg_observer.c ]; then
             grep -q "#define TWA_RESUME" drivers/kernelsu/manager/pkg_observer.c || { echo "Error: patch TWA_RESUME gagal terpasang"; exit 1; }
+          fi
+          if [ -f drivers/kernelsu/feature/selinux_hide.c ]; then
+            ! grep -q "backup_sepolicy" drivers/kernelsu/feature/selinux_hide.c || { echo "Error: backup_sepolicy masih tersisa di selinux_hide.c"; exit 1; }
           fi
 
       - name: Tweaks Wakelock, KCAL, WALT, Adreno & Memory
