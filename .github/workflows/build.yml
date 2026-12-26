@@ -1,4 +1,4 @@
-name: Build InterStellar-V1 Kernel (miatoll)
+name: Build NeZhaV1 Kernel (miatoll)
 
 on:
   workflow_dispatch:
@@ -16,8 +16,8 @@ env:
   DEVICE: miatoll
   ARCH: arm64
   SUBARCH: arm64
-  KBUILD_BUILD_USER: OrionVeyra
-  KBUILD_BUILD_HOST: ArchLinux
+  KBUILD_BUILD_USER: ZyraX
+  KBUILD_BUILD_HOST: GitLab
 
 jobs:
   build:
@@ -70,9 +70,23 @@ jobs:
           import re
           from pathlib import Path
 
-          # 0. Fix header Linux 4.14 (sched/task.h, sched/signal.h, sched/mm.h, poll.h, __poll_t, EPOLLIN)
+          # 0A. Tambahkan flag kompatibilitas Clang 16 langsung ke drivers/kernelsu/Makefile
+          ksu_mk = Path("drivers/kernelsu/Makefile")
+          if ksu_mk.exists():
+              mk_txt = ksu_mk.read_text()
+              extra_flags = (
+                  "\n# NeZhaV1 Clang 16 & Linux 4.14 compatibility flags\n"
+                  "ccflags-y += -Wno-error -Wno-declaration-after-statement "
+                  "-Wno-implicit-function-declaration -Wno-incompatible-function-pointer-types "
+                  "-Wno-int-conversion -Wno-unused-variable -Wno-unused-function -Wno-typedef-redefinition\n"
+              )
+              if "NeZhaV1 Clang 16" not in mk_txt:
+                  ksu_mk.write_text(mk_txt + extra_flags)
+                  print("[PATCHED] Flag kompatibilitas Clang 16 ditambahkan ke drivers/kernelsu/Makefile")
+
+          # 0B. Fix header Linux 4.14 (sched/task.h, sched/signal.h, sched/mm.h, syscalls.h, poll.h, __poll_t, EPOLLIN)
           types_blob = ""
-          for tf in ["include/uapi/linux/types.h", "include/linux/types.h"]:
+          for tf in ["include/uapi/linux/types.h", "include/linux/types.h", "drivers/kernelsu/infra/event_queue.h"]:
               if Path(tf).exists():
                   types_blob += Path(tf).read_text()
           has_poll_t = "__poll_t" in types_blob
@@ -82,6 +96,7 @@ jobs:
               "linux/sched/task.h",
               "linux/sched/signal.h",
               "linux/sched/mm.h",
+              "linux/syscalls.h",
               "linux/poll.h",
               "uapi/linux/eventpoll.h",
           ]:
@@ -102,8 +117,8 @@ jobs:
 
           for cfile in Path("drivers/kernelsu").rglob("*.c"):
               txt = cfile.read_text()
-              if "INTERSTELLAR_KSU_414_COMPAT" not in txt:
-                  cfile.write_text("/* INTERSTELLAR_KSU_414_COMPAT */\n" + compat_header + txt)
+              if "NEZHAV1_KSU_414_COMPAT" not in txt:
+                  cfile.write_text("/* NEZHAV1_KSU_414_COMPAT */\n" + compat_header + txt)
                   print(f"[PATCHED] Header kompatibilitas 4.14 ditambahkan ke {cfile}")
 
           def patch_hook(path_str, fn_symbol, decl_anchor, decl_block, call_anchor, call_block):
@@ -338,10 +353,10 @@ jobs:
           make "${MAKE_ARGS[@]}" olddefconfig
 
           echo "=== VERIFIKASI CONFIG WALT, LTO & COMPILER ==="
-          grep -E "CONFIG_SCHED_WALT|CONFIG_CC_IS_|CONFIG_LD_IS_|CONFIG_LTO" out/.config || true
+          grep -E "CONFIG_LOCALVERSION|CONFIG_SCHED_WALT|CONFIG_CC_IS_|CONFIG_LD_IS_|CONFIG_LTO" out/.config || true
 
           make -j$(nproc --all) "${MAKE_ARGS[@]}" \
-            KCFLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-unused-but-set-variable -Wno-bitwise-instead-of-logical -Wno-deprecated-non-prototype -Wno-single-bit-bitfield-constant-conversion -Wno-strict-prototypes -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion" \
+            KCFLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-unused-but-set-variable -Wno-bitwise-instead-of-logical -Wno-deprecated-non-prototype -Wno-single-bit-bitfield-constant-conversion -Wno-strict-prototypes -Wno-declaration-after-statement -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion" \
             Image.gz dtbs 2>&1 | tee build.log
 
       - name: Separate Error, Error1, Error2 & Warning Logs (Outer Summary)
@@ -354,9 +369,11 @@ jobs:
             grep -E "\*\*\* .* Error 2" build.log > logs/error2.txt || true
             grep -iE "warning:" build.log > logs/warning.txt || true
 
-            # Fallback: jika error.txt kosong tapi terjadi Error 1, ambil 25 baris tepat sebelum Error 1
+            # Fallback: jika error.txt kosong tapi terjadi Error 1/2, ambil 30 baris tepat sebelum Error 1/2
             if [ ! -s "logs/error.txt" ] && [ -s "logs/error1.txt" ]; then
-              grep -B 25 -m 1 -E "\*\*\* .* Error 1" build.log > logs/error.txt || true
+              grep -B 30 -m 1 -E "\*\*\* .* Error 1" build.log > logs/error.txt || true
+            elif [ ! -s "logs/error.txt" ] && [ -s "logs/error2.txt" ]; then
+              grep -B 30 -m 1 -E "\*\*\* .* Error 2" build.log > logs/error.txt || true
             fi
 
             if [ -s "logs/error.txt" ]; then
@@ -428,15 +445,15 @@ jobs:
             cat << 'AK3_EOF' >> AnyKernel3/anykernel.sh
 
           if [ -d "/data/adb" ]; then
-            ui_print "Installing InterStellar Adreno KGSL boot tweaks...";
+            ui_print "Installing NeZhaV1 Adreno KGSL boot tweaks...";
             mkdir -p /data/adb/service.d
-            cat << 'TWEAK_EOF' > /data/adb/service.d/interstellar_tweak.sh
+            cat << 'TWEAK_EOF' > /data/adb/service.d/nezhav1_tweak.sh
           #!/system/bin/sh
           sleep 15
           [ -f /sys/class/kgsl/kgsl-3d0/bus_split ] && echo 0 > /sys/class/kgsl/kgsl-3d0/bus_split
           [ -f /sys/class/kgsl/kgsl-3d0/idle_timer ] && echo 100 > /sys/class/kgsl/kgsl-3d0/idle_timer
           TWEAK_EOF
-            chmod 755 /data/adb/service.d/interstellar_tweak.sh
+            chmod 755 /data/adb/service.d/nezhav1_tweak.sh
           fi
           AK3_EOF
           fi
