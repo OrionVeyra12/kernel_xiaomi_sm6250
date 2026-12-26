@@ -16,8 +16,8 @@ env:
   DEVICE: miatoll
   ARCH: arm64
   SUBARCH: arm64
-  KBUILD_BUILD_USER: ZyraX
-  KBUILD_BUILD_HOST: GitLab
+  KBUILD_BUILD_USER: OrionVeyra
+  KBUILD_BUILD_HOST: ArchLinux
 
 jobs:
   build:
@@ -67,6 +67,7 @@ jobs:
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy
 
           python3 - << 'EOF'
+          import re
           from pathlib import Path
 
           # 0. Fix header __poll_t, EPOLLIN, EPOLLRDNORM di KernelSU-Next untuk Linux 4.14
@@ -97,123 +98,114 @@ jobs:
                   cfile.write_text(poll_header + txt)
                   print(f"[PATCHED] Header poll/epoll ditambahkan ke {cfile}")
 
-          def patch_file(path_str, marker, replacements):
+          def patch_hook(path_str, fn_symbol, decl_anchor, decl_block, call_anchor, call_block):
               p = Path(path_str)
               if not p.exists():
                   print(f"[SKIP] {path_str} tidak ditemukan")
                   return
               text = p.read_text()
-              if marker in text:
-                  print(f"[OK] {marker} sudah terpasang di {path_str}")
-                  return
-              for old, new in replacements:
-                  assert old in text, f"Anchor tidak ditemukan di {path_str}: {old}"
-                  text = text.replace(old, new, 1)
-              p.write_text(text)
-              print(f"[PATCHED] {marker} berhasil dipasang ke {path_str}")
+              changed = False
+
+              has_extern = bool(re.search(rf'extern\s+.*\b{re.escape(fn_symbol)}\b', text))
+              if not has_extern:
+                  assert decl_anchor in text, f"Decl anchor tidak ditemukan di {path_str}: {decl_anchor}"
+                  text = text.replace(decl_anchor, decl_block + "\n" + decl_anchor, 1)
+                  print(f"[PATCHED-DECL] Deklarasi extern {fn_symbol} ditambahkan ke {path_str}")
+                  changed = True
+
+              if fn_symbol not in text:
+                  assert call_anchor in text, f"Call anchor tidak ditemukan di {path_str}: {call_anchor}"
+                  text = text.replace(call_anchor, call_block + "\n" + call_anchor, 1)
+                  print(f"[PATCHED-CALL] Hook {fn_symbol} dipasang ke {path_str}")
+                  changed = True
+
+              if changed:
+                  p.write_text(text)
+              else:
+                  print(f"[OK] Deklarasi & hook {fn_symbol} sudah lengkap di {path_str}")
 
           # 1. fs/exec.c
-          patch_file("fs/exec.c", "ksu_handle_execveat", [
-              (
-                  "static int do_execveat_common(int fd, struct filename *filename,",
-                  "#ifdef CONFIG_KSU\n"
-                  "extern bool ksu_execveat_hook __read_mostly;\n"
-                  "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,\n"
-                  "\t\t\t       void *envp, int *flags);\n"
-                  "extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,\n"
-                  "\t\t\t\t\tvoid *argv, void *envp, int *flags);\n"
-                  "#endif\n\n"
-                  "static int do_execveat_common(int fd, struct filename *filename,"
-              ),
-              (
-                  "\tif (IS_ERR(filename))",
-                  "#ifdef CONFIG_KSU\n"
-                  "\tif (unlikely(ksu_execveat_hook))\n"
-                  "\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n"
-                  "\telse\n"
-                  "\t\tksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);\n"
-                  "#endif\n"
-                  "\tif (IS_ERR(filename))"
-              )
-          ])
+          patch_hook(
+              "fs/exec.c",
+              "ksu_handle_execveat",
+              "static int do_execveat_common(int fd, struct filename *filename,",
+              "#ifdef CONFIG_KSU\n"
+              "extern bool ksu_execveat_hook __read_mostly;\n"
+              "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,\n"
+              "\t\t\t       void *envp, int *flags);\n"
+              "extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,\n"
+              "\t\t\t\t\tvoid *argv, void *envp, int *flags);\n"
+              "#endif\n",
+              "\tif (IS_ERR(filename))",
+              "#ifdef CONFIG_KSU\n"
+              "\tif (unlikely(ksu_execveat_hook))\n"
+              "\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n"
+              "\telse\n"
+              "\t\tksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);\n"
+              "#endif"
+          )
 
           # 2. fs/open.c
-          patch_file("fs/open.c", "ksu_handle_faccessat", [
-              (
-                  "SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)",
-                  "#ifdef CONFIG_KSU\n"
-                  "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode,\n"
-                  "\t\t\t\tint *flags);\n"
-                  "#endif\n\n"
-                  "SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)"
-              ),
-              (
-                  "\tif (mode & ~S_IRWXO)",
-                  "#ifdef CONFIG_KSU\n"
-                  "\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n"
-                  "#endif\n"
-                  "\tif (mode & ~S_IRWXO)"
-              )
-          ])
+          patch_hook(
+              "fs/open.c",
+              "ksu_handle_faccessat",
+              "SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)",
+              "#ifdef CONFIG_KSU\n"
+              "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode,\n"
+              "\t\t\t\tint *flags);\n"
+              "#endif\n",
+              "\tif (mode & ~S_IRWXO)",
+              "#ifdef CONFIG_KSU\n"
+              "\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n"
+              "#endif"
+          )
 
           # 3. fs/read_write.c
-          patch_file("fs/read_write.c", "ksu_handle_vfs_read", [
-              (
-                  "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)",
-                  "#ifdef CONFIG_KSU\n"
-                  "extern bool ksu_vfs_read_hook __read_mostly;\n"
-                  "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr,\n"
-                  "\t\t\t       size_t *count_ptr, loff_t **pos);\n"
-                  "#endif\n\n"
-                  "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)"
-              ),
-              (
-                  "\tif (!(file->f_mode & FMODE_READ))",
-                  "#ifdef CONFIG_KSU\n"
-                  "\tif (unlikely(ksu_vfs_read_hook))\n"
-                  "\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n"
-                  "#endif\n"
-                  "\tif (!(file->f_mode & FMODE_READ))"
-              )
-          ])
+          patch_hook(
+              "fs/read_write.c",
+              "ksu_handle_vfs_read",
+              "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)",
+              "#ifdef CONFIG_KSU\n"
+              "extern bool ksu_vfs_read_hook __read_mostly;\n"
+              "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr,\n"
+              "\t\t\t       size_t *count_ptr, loff_t **pos);\n"
+              "#endif\n",
+              "\tif (!(file->f_mode & FMODE_READ))",
+              "#ifdef CONFIG_KSU\n"
+              "\tif (unlikely(ksu_vfs_read_hook))\n"
+              "\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n"
+              "#endif"
+          )
 
           # 4. fs/stat.c
-          patch_file("fs/stat.c", "ksu_handle_stat", [
-              (
-                  "int vfs_statx(int dfd, const char __user *filename, int flags,",
-                  "#ifdef CONFIG_KSU\n"
-                  "extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n"
-                  "#endif\n\n"
-                  "int vfs_statx(int dfd, const char __user *filename, int flags,"
-              ),
-              (
-                  "\tif ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
-                  "#ifdef CONFIG_KSU\n"
-                  "\tksu_handle_stat(&dfd, &filename, &flags);\n"
-                  "#endif\n"
-                  "\tif ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |"
-              )
-          ])
+          patch_hook(
+              "fs/stat.c",
+              "ksu_handle_stat",
+              "int vfs_statx(int dfd, const char __user *filename, int flags,",
+              "#ifdef CONFIG_KSU\n"
+              "extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n"
+              "#endif\n",
+              "\tif ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
+              "#ifdef CONFIG_KSU\n"
+              "\tksu_handle_stat(&dfd, &filename, &flags);\n"
+              "#endif"
+          )
 
           # 5. drivers/input/input.c
-          patch_file("drivers/input/input.c", "ksu_handle_input_handle_event", [
-              (
-                  "void input_event(struct input_dev *dev,",
-                  "#ifdef CONFIG_KSU\n"
-                  "extern bool ksu_input_hook __read_mostly;\n"
-                  "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n"
-                  "#endif\n\n"
-                  "void input_event(struct input_dev *dev,"
-              ),
-              (
-                  "\tif (is_event_supported(type, dev->evbit, EV_MAX)) {",
-                  "#ifdef CONFIG_KSU\n"
-                  "\tif (unlikely(ksu_input_hook))\n"
-                  "\t\tksu_handle_input_handle_event(&type, &code, &value);\n"
-                  "#endif\n"
-                  "\tif (is_event_supported(type, dev->evbit, EV_MAX)) {"
-              )
-          ])
+          patch_hook(
+              "drivers/input/input.c",
+              "ksu_handle_input_handle_event",
+              "void input_event(struct input_dev *dev,",
+              "#ifdef CONFIG_KSU\n"
+              "extern bool ksu_input_hook __read_mostly;\n"
+              "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n"
+              "#endif\n",
+              "\tif (is_event_supported(type, dev->evbit, EV_MAX)) {",
+              "#ifdef CONFIG_KSU\n"
+              "\tif (unlikely(ksu_input_hook))\n"
+              "\t\tksu_handle_input_handle_event(&type, &code, &value);\n"
+              "#endif"
+          )
           EOF
 
       - name: Patch Adreno 618 KGSL Defaults (Post-DT)
@@ -226,25 +218,38 @@ jobs:
           patched = False
           for cfile in Path("drivers/gpu/msm").glob("*.c"):
               txt = cfile.read_text()
+              if '"qcom,bus-control"' not in txt and '"qcom,idle-timeout"' not in txt:
+                  continue
+
               orig = txt
+              pos = txt.find('"qcom,bus-control"')
+              if pos == -1:
+                  pos = txt.find('"qcom,idle-timeout"')
+
+              dev_matches = re.findall(r'struct\s+kgsl_device\s*\*\s*(\w+)', txt[:pos])
+              if dev_matches:
+                  pwr_prefix = f"{dev_matches[-1]}->pwrctrl"
+              else:
+                  pwr_matches = re.findall(r'(\w+->pwrctrl)\.', txt[max(0, pos - 500):pos + 500])
+                  pwr_prefix = pwr_matches[0] if pwr_matches else "device->pwrctrl"
 
               txt = re.sub(
                   r'(of_property_read_bool\s*\([^;]*?"qcom,bus-control"[^;]*?\)\s*;)',
-                  r'\1\n\tpwr->bus_control = false;',
+                  rf'\1\n\t{pwr_prefix}.bus_control = false;',
                   txt,
                   flags=re.DOTALL
               )
 
               txt = re.sub(
                   r'(if\s*\(\s*of_property_read_u32\s*\([^;]*?"qcom,idle-timeout"[^;]*?\)\s*\)\s*[^;]+;(?:\s*else\s*[^;]+;)?)',
-                  r'\1\n\tpwr->interval_timeout = msecs_to_jiffies(100);',
+                  rf'\1\n\t{pwr_prefix}.interval_timeout = msecs_to_jiffies(100);',
                   txt,
                   flags=re.DOTALL
               )
 
               if txt != orig:
                   cfile.write_text(txt)
-                  print(f"[PATCHED] KGSL post-DT bus_control=false & interval_timeout=100ms di {cfile}")
+                  print(f"[PATCHED] KGSL post-DT ({pwr_prefix}) bus_control=false & interval_timeout=100ms di {cfile}")
                   patched = True
 
           if not patched:
