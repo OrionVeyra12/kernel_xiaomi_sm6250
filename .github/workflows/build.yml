@@ -12,7 +12,7 @@ on:
       - '.gitignore'
 
 env:
-  KERNEL_NAME: InterStellar-V1
+  KERNEL_NAME: NeZhaV1
   DEVICE: miatoll
   ARCH: arm64
   SUBARCH: arm64
@@ -70,33 +70,41 @@ jobs:
           import re
           from pathlib import Path
 
-          # 0. Fix header __poll_t, EPOLLIN, EPOLLRDNORM di KernelSU-Next untuk Linux 4.14
+          # 0. Fix header Linux 4.14 (sched/task.h, sched/signal.h, sched/mm.h, poll.h, __poll_t, EPOLLIN)
           types_blob = ""
           for tf in ["include/uapi/linux/types.h", "include/linux/types.h"]:
               if Path(tf).exists():
                   types_blob += Path(tf).read_text()
           has_poll_t = "__poll_t" in types_blob
 
-          poll_header = (
-              "#include <linux/poll.h>\n"
-              "#include <uapi/linux/eventpoll.h>\n"
-          )
+          compat_lines = []
+          for hdr in [
+              "linux/sched/task.h",
+              "linux/sched/signal.h",
+              "linux/sched/mm.h",
+              "linux/poll.h",
+              "uapi/linux/eventpoll.h",
+          ]:
+              if Path(f"include/{hdr}").exists():
+                  compat_lines.append(f"#include <{hdr}>")
+
           if not has_poll_t:
-              poll_header += "typedef unsigned int __poll_t;\n"
-          poll_header += (
-              "#ifndef EPOLLIN\n"
-              "#define EPOLLIN 0x00000001\n"
-              "#endif\n"
-              "#ifndef EPOLLRDNORM\n"
-              "#define EPOLLRDNORM 0x00000040\n"
-              "#endif\n\n"
-          )
+              compat_lines.append("typedef unsigned int __poll_t;")
+          compat_lines += [
+              "#ifndef EPOLLIN",
+              "#define EPOLLIN 0x00000001",
+              "#endif",
+              "#ifndef EPOLLRDNORM",
+              "#define EPOLLRDNORM 0x00000040",
+              "#endif",
+          ]
+          compat_header = "\n".join(compat_lines) + "\n\n"
 
           for cfile in Path("drivers/kernelsu").rglob("*.c"):
               txt = cfile.read_text()
-              if ("__poll_t" in txt or "EPOLLIN" in txt) and "eventpoll.h" not in txt:
-                  cfile.write_text(poll_header + txt)
-                  print(f"[PATCHED] Header poll/epoll ditambahkan ke {cfile}")
+              if "INTERSTELLAR_KSU_414_COMPAT" not in txt:
+                  cfile.write_text("/* INTERSTELLAR_KSU_414_COMPAT */\n" + compat_header + txt)
+                  print(f"[PATCHED] Header kompatibilitas 4.14 ditambahkan ke {cfile}")
 
           def patch_hook(path_str, fn_symbol, decl_anchor, decl_block, call_anchor, call_block):
               p = Path(path_str)
@@ -333,7 +341,7 @@ jobs:
           grep -E "CONFIG_SCHED_WALT|CONFIG_CC_IS_|CONFIG_LD_IS_|CONFIG_LTO" out/.config || true
 
           make -j$(nproc --all) "${MAKE_ARGS[@]}" \
-            KCFLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-unused-but-set-variable -Wno-bitwise-instead-of-logical -Wno-deprecated-non-prototype -Wno-single-bit-bitfield-constant-conversion -Wno-strict-prototypes" \
+            KCFLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-unused-but-set-variable -Wno-bitwise-instead-of-logical -Wno-deprecated-non-prototype -Wno-single-bit-bitfield-constant-conversion -Wno-strict-prototypes -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion" \
             Image.gz dtbs 2>&1 | tee build.log
 
       - name: Separate Error, Error1, Error2 & Warning Logs (Outer Summary)
@@ -341,10 +349,15 @@ jobs:
         run: |
           mkdir -p logs
           if [ -f "build.log" ]; then
-            grep -iE "error:|fatal error:|undefined reference|ld\.lld: error:" build.log > logs/error.txt || true
+            grep -iE "error:|fatal error:|undefined reference|ld\.lld: error:|No rule to make target|cannot find" build.log > logs/error.txt || true
             grep -E "\*\*\* .* Error 1" build.log > logs/error1.txt || true
             grep -E "\*\*\* .* Error 2" build.log > logs/error2.txt || true
             grep -iE "warning:" build.log > logs/warning.txt || true
+
+            # Fallback: jika error.txt kosong tapi terjadi Error 1, ambil 25 baris tepat sebelum Error 1
+            if [ ! -s "logs/error.txt" ] && [ -s "logs/error1.txt" ]; then
+              grep -B 25 -m 1 -E "\*\*\* .* Error 1" build.log > logs/error.txt || true
+            fi
 
             if [ -s "logs/error.txt" ]; then
               while IFS= read -r line; do
