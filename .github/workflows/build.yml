@@ -130,134 +130,84 @@ jobs:
               if "NEZHAV1_KSU_414_COMPAT" not in txt:
                   cfile.write_text("/* NEZHAV1_KSU_414_COMPAT */\n" + compat_header + txt)
 
-          def patch_hook(path_str, fn_symbols, decl_regex, decl_block, call_anchor, call_block):
+          # Fix khusus fs/exec.c: pasang extern tepat di atas definisi do_execveat_common
+          exec_path = Path("fs/exec.c")
+          if exec_path.exists():
+              exec_txt = exec_path.read_text()
+              exec_extern = (
+                  "/* NEZHAV1_EXEC_EXTERN */\n"
+                  "#ifdef CONFIG_KSU\n"
+                  "extern bool ksu_execveat_hook __read_mostly;\n"
+                  "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,\n"
+                  "\t\t\t       void *envp, int *flags);\n"
+                  "extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,\n"
+                  "\t\t\t\t\tvoid *argv, void *envp, int *flags);\n"
+                  "#endif\n"
+              )
+              if "NEZHAV1_EXEC_EXTERN" not in exec_txt:
+                  m = re.search(r'(?m)^[^\S\r\n]*(?:static\s+)?int\s+do_execveat_common\s*\(', exec_txt)
+                  assert m, "Definisi do_execveat_common tidak ditemukan di fs/exec.c"
+                  exec_txt = exec_txt[:m.start()] + exec_extern + exec_txt[m.start():]
+                  exec_path.write_text(exec_txt)
+                  print(f"[PATCHED-EXEC] Extern execveat dipasang di baris {exec_txt[:m.start()].count(chr(10)) + 1} fs/exec.c")
+
+          def ensure_hook(path_str, marker, decl_regex, decl_block, call_anchor, call_block):
               p = Path(path_str)
               if not p.exists():
                   print(f"[SKIP] {path_str} tidak ditemukan")
                   return
               text = p.read_text()
-              no_comments = re.sub(r'//.*?$|/\*.*?\*/', '', text, flags=re.S | re.M)
               changed = False
 
-              without_extern = re.sub(r'extern\s+[^;]+;', '', no_comments)
-              call_match = None
-              for sym in fn_symbols:
-                  m_call = re.search(rf'\b{re.escape(sym)}\s*\(', without_extern)
-                  if m_call:
-                      call_match = m_call
-                      break
-
-              if not call_match and call_anchor:
-                  assert call_anchor in text, f"Call anchor tidak ditemukan di {path_str}: {call_anchor}"
+              if call_anchor and call_anchor in text and call_block.splitlines()[1] not in text:
                   text = text.replace(call_anchor, call_block + "\n" + call_anchor, 1)
-                  print(f"[PATCHED-CALL] Hook {fn_symbols[0]} dipasang ke {path_str}")
+                  print(f"[PATCHED-CALL] {path_str}")
                   changed = True
-                  no_comments = re.sub(r'//.*?$|/\*.*?\*/', '', text, flags=re.S | re.M)
-                  without_extern = re.sub(r'extern\s+[^;]+;', '', no_comments)
-                  call_match = re.search(rf'\b{re.escape(fn_symbols[0])}\s*\(', without_extern)
 
-              search_limit = call_match.start() if call_match else len(no_comments)
-              prefix_code = no_comments[:search_limit]
-              has_extern_before_call = all(
-                  re.search(rf'extern\s+[^;]*\b{re.escape(sym)}\b', prefix_code)
-                  for sym in fn_symbols
-              )
-
-              if not has_extern_before_call:
-                  matches = [
-                      m for m in re.finditer(decl_regex, text, flags=re.M)
-                      if "extern " not in text[max(0, m.start() - 80):m.start()]
-                      and ";" not in text[m.start():m.end() + 120].split("{")[0]
-                  ]
-                  target = matches[-1] if matches else re.search(decl_regex, text, flags=re.M)
-                  assert target, f"Decl regex tidak ditemukan di {path_str}: {decl_regex}"
-                  text = text[:target.start()] + decl_block + "\n" + text[target.start():]
-                  print(f"[PATCHED-DECL] Deklarasi extern {fn_symbols[0]} dipasang sebelum pemanggilan di {path_str}")
+              if marker not in text:
+                  m = re.search(decl_regex, text, flags=re.M)
+                  assert m, f"Decl regex tidak ditemukan di {path_str}: {decl_regex}"
+                  text = text[:m.start()] + marker + "\n" + decl_block + "\n" + text[m.start():]
+                  print(f"[PATCHED-DECL] {path_str}")
                   changed = True
 
               if changed:
                   p.write_text(text)
-              else:
-                  print(f"[OK] Deklarasi & hook {fn_symbols[0]} sudah lengkap di {path_str}")
 
-          patch_hook(
-              "fs/exec.c",
-              ["ksu_execveat_hook", "ksu_handle_execveat", "ksu_handle_execveat_sucompat"],
-              r'^[^\n]*\bdo_execveat_common\s*\(',
-              "#ifdef CONFIG_KSU\n"
-              "extern bool ksu_execveat_hook __read_mostly;\n"
-              "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,\n"
-              "\t\t\t       void *envp, int *flags);\n"
-              "extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,\n"
-              "\t\t\t\t\tvoid *argv, void *envp, int *flags);\n"
-              "#endif\n",
-              "\tif (IS_ERR(filename))",
-              "#ifdef CONFIG_KSU\n"
-              "\tif (unlikely(ksu_execveat_hook))\n"
-              "\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n"
-              "\telse\n"
-              "\t\tksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);\n"
-              "#endif"
-          )
-
-          patch_hook(
+          ensure_hook(
               "fs/open.c",
-              ["ksu_handle_faccessat"],
+              "/* NEZHAV1_OPEN_EXTERN */",
               r'^[^\n]*\bfaccessat\b',
-              "#ifdef CONFIG_KSU\n"
-              "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode,\n"
-              "\t\t\t\tint *flags);\n"
-              "#endif\n",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif",
               "\tif (mode & ~S_IRWXO)",
-              "#ifdef CONFIG_KSU\n"
-              "\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n"
-              "#endif"
+              "#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif"
           )
-
-          patch_hook(
+          ensure_hook(
               "fs/read_write.c",
-              ["ksu_vfs_read_hook", "ksu_handle_vfs_read"],
+              "/* NEZHAV1_RW_EXTERN */",
               r'^[^\n]*\bvfs_read\s*\(',
-              "#ifdef CONFIG_KSU\n"
-              "extern bool ksu_vfs_read_hook __read_mostly;\n"
-              "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr,\n"
-              "\t\t\t       size_t *count_ptr, loff_t **pos);\n"
-              "#endif\n",
+              "#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);\n#endif",
               "\tif (!(file->f_mode & FMODE_READ))",
-              "#ifdef CONFIG_KSU\n"
-              "\tif (unlikely(ksu_vfs_read_hook))\n"
-              "\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n"
-              "#endif"
+              "#ifdef CONFIG_KSU\n\tif (unlikely(ksu_vfs_read_hook))\n\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n#endif"
           )
-
-          patch_hook(
+          ensure_hook(
               "fs/stat.c",
-              ["ksu_handle_stat"],
+              "/* NEZHAV1_STAT_EXTERN */",
               r'^[^\n]*\bvfs_statx\s*\(',
-              "#ifdef CONFIG_KSU\n"
-              "extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n"
-              "#endif\n",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif",
               "\tif ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
-              "#ifdef CONFIG_KSU\n"
-              "\tksu_handle_stat(&dfd, &filename, &flags);\n"
-              "#endif"
+              "#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flags);\n#endif"
           )
-
-          patch_hook(
+          ensure_hook(
               "drivers/input/input.c",
-              ["ksu_input_hook", "ksu_handle_input_handle_event"],
+              "/* NEZHAV1_INPUT_EXTERN */",
               r'^[^\n]*\binput_event\s*\(',
-              "#ifdef CONFIG_KSU\n"
-              "extern bool ksu_input_hook __read_mostly;\n"
-              "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n"
-              "#endif\n",
+              "#ifdef CONFIG_KSU\nextern bool ksu_input_hook __read_mostly;\nextern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n#endif",
               "\tif (is_event_supported(type, dev->evbit, EV_MAX)) {",
-              "#ifdef CONFIG_KSU\n"
-              "\tif (unlikely(ksu_input_hook))\n"
-              "\t\tksu_handle_input_handle_event(&type, &code, &value);\n"
-              "#endif"
+              "#ifdef CONFIG_KSU\n\tif (unlikely(ksu_input_hook))\n\t\tksu_handle_input_handle_event(&type, &code, &value);\n#endif"
           )
           EOF
+          grep -n "ksu_execveat_hook\|do_execveat_common" fs/exec.c | head -n 20 || true
 
       - name: Patch Adreno 618 KGSL Defaults (Post-DT)
         run: |
