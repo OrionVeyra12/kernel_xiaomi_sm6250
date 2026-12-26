@@ -16,8 +16,8 @@ env:
   DEVICE: miatoll
   ARCH: arm64
   SUBARCH: arm64
-  KBUILD_BUILD_USER: ZyraX
-  KBUILD_BUILD_HOST: GitLab
+  KBUILD_BUILD_USER: OrionVeyra
+  KBUILD_BUILD_HOST: ArchLinux
 
 jobs:
   build:
@@ -86,7 +86,7 @@ jobs:
 
           # 0B. Fix header Linux 4.14 (sched/task.h, sched/signal.h, sched/mm.h, syscalls.h, poll.h, __poll_t, EPOLLIN)
           types_blob = ""
-          for tf in ["include/uapi/linux/types.h", "include/linux/types.h", "drivers/kernelsu/infra/event_queue.h"]:
+          for tf in ["include/uapi/linux/types.h", "include/linux/types.h"]:
               if Path(tf).exists():
                   types_blob += Path(tf).read_text()
           has_poll_t = "__poll_t" in types_blob
@@ -127,16 +127,21 @@ jobs:
                   print(f"[SKIP] {path_str} tidak ditemukan")
                   return
               text = p.read_text()
+              # Hapus komentar C/C++ sementara hanya untuk pengecekan apakah pemanggilan hook aktif benar-benar ada
+              no_comments = re.sub(r'//.*?$|/\*.*?\*/', '', text, flags=re.S | re.M)
               changed = False
 
-              has_extern = bool(re.search(rf'extern\s+.*\b{re.escape(fn_symbol)}\b', text))
+              has_extern = bool(re.search(rf'extern\s+.*\b{re.escape(fn_symbol)}\s*\(', no_comments))
               if not has_extern:
                   assert decl_anchor in text, f"Decl anchor tidak ditemukan di {path_str}: {decl_anchor}"
                   text = text.replace(decl_anchor, decl_block + "\n" + decl_anchor, 1)
                   print(f"[PATCHED-DECL] Deklarasi extern {fn_symbol} ditambahkan ke {path_str}")
                   changed = True
 
-              if fn_symbol not in text:
+              # Cek pemanggilan fungsi aktual (bukan deklarasi extern)
+              without_extern = re.sub(r'extern\s+[^;]+;', '', no_comments)
+              has_call = bool(re.search(rf'\b{re.escape(fn_symbol)}\s*\(', without_extern))
+              if not has_call:
                   assert call_anchor in text, f"Call anchor tidak ditemukan di {path_str}: {call_anchor}"
                   text = text.replace(call_anchor, call_block + "\n" + call_anchor, 1)
                   print(f"[PATCHED-CALL] Hook {fn_symbol} dipasang ke {path_str}")
@@ -364,12 +369,11 @@ jobs:
         run: |
           mkdir -p logs
           if [ -f "build.log" ]; then
-            grep -iE "error:|fatal error:|undefined reference|ld\.lld: error:|No rule to make target|cannot find" build.log > logs/error.txt || true
+            grep -iE "error:|fatal error:|undefined reference|ld\.lld: error:|No rule to make target|cannot find|\*\*\* -- KernelSU" build.log > logs/error.txt || true
             grep -E "\*\*\* .* Error 1" build.log > logs/error1.txt || true
             grep -E "\*\*\* .* Error 2" build.log > logs/error2.txt || true
             grep -iE "warning:" build.log > logs/warning.txt || true
 
-            # Fallback: jika error.txt kosong tapi terjadi Error 1/2, ambil 30 baris tepat sebelum Error 1/2
             if [ ! -s "logs/error.txt" ] && [ -s "logs/error1.txt" ]; then
               grep -B 30 -m 1 -E "\*\*\* .* Error 1" build.log > logs/error.txt || true
             elif [ ! -s "logs/error.txt" ] && [ -s "logs/error2.txt" ]; then
