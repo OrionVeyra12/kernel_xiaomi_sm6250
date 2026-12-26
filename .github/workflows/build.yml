@@ -70,20 +70,6 @@ jobs:
           import re
           from pathlib import Path
 
-          # 0A. Bypass false-negative hook check di drivers/kernelsu/Kbuild saat build memakai O=out
-          ksu_kbuild = Path("drivers/kernelsu/Kbuild")
-          if ksu_kbuild.exists():
-              kb_txt = ksu_kbuild.read_text()
-              kb_new = re.sub(
-                  r'\$\(error\s+-- KernelSU-Next: No hooks were defined[^)]*\)',
-                  '$(info -- KernelSU-Next: Manual hooks verified by NeZhaV1)',
-                  kb_txt
-              )
-              if kb_new != kb_txt:
-                  ksu_kbuild.write_text(kb_new)
-                  print("[PATCHED] Pengecekan hook Kbuild disesuaikan untuk build out-of-tree (O=out)")
-
-          # 0B. Tambahkan flag kompatibilitas Clang 16 langsung ke drivers/kernelsu/Makefile
           ksu_mk = Path("drivers/kernelsu/Makefile")
           if ksu_mk.exists():
               mk_txt = ksu_mk.read_text()
@@ -97,7 +83,6 @@ jobs:
                   ksu_mk.write_text(mk_txt + extra_flags)
                   print("[PATCHED] Flag kompatibilitas Clang 16 ditambahkan ke drivers/kernelsu/Makefile")
 
-          # 0C. Fix header Linux 4.14 di drivers/kernelsu
           types_blob = ""
           for tf in ["include/uapi/linux/types.h", "include/linux/types.h"]:
               if Path(tf).exists():
@@ -132,9 +117,8 @@ jobs:
               txt = cfile.read_text()
               if "NEZHAV1_KSU_414_COMPAT" not in txt:
                   cfile.write_text("/* NEZHAV1_KSU_414_COMPAT */\n" + compat_header + txt)
-                  print(f"[PATCHED] Header kompatibilitas 4.14 ditambahkan ke {cfile}")
 
-          def patch_hook(path_str, fn_symbol, decl_regex, decl_block, call_anchor, call_block):
+          def patch_hook(path_str, fn_symbols, decl_regex, decl_block, call_anchor, call_block):
               p = Path(path_str)
               if not p.exists():
                   print(f"[SKIP] {path_str} tidak ditemukan")
@@ -144,32 +128,34 @@ jobs:
               changed = False
 
               without_extern = re.sub(r'extern\s+[^;]+;', '', no_comments)
-              has_call = bool(re.search(rf'\b{re.escape(fn_symbol)}\s*\(', without_extern))
-              if not has_call:
+              has_call = any(re.search(rf'\b{re.escape(sym)}\s*\(', without_extern) for sym in fn_symbols)
+              if not has_call and call_anchor:
                   assert call_anchor in text, f"Call anchor tidak ditemukan di {path_str}: {call_anchor}"
                   text = text.replace(call_anchor, call_block + "\n" + call_anchor, 1)
-                  print(f"[PATCHED-CALL] Hook {fn_symbol} dipasang ke {path_str}")
+                  print(f"[PATCHED-CALL] Hook {fn_symbols[0]} dipasang ke {path_str}")
                   changed = True
 
               no_comments_now = re.sub(r'//.*?$|/\*.*?\*/', '', text, flags=re.S | re.M)
-              has_extern = bool(re.search(rf'extern\s+.*\b{re.escape(fn_symbol)}\s*\(', no_comments_now))
+              has_extern = all(
+                  re.search(rf'extern\s+[^;]*\b{re.escape(sym)}\b', no_comments_now)
+                  for sym in fn_symbols
+              )
               if not has_extern:
                   m = re.search(decl_regex, text, flags=re.M)
                   assert m, f"Decl regex tidak ditemukan di {path_str}: {decl_regex}"
                   text = text[:m.start()] + decl_block + "\n" + text[m.start():]
-                  print(f"[PATCHED-DECL] Deklarasi extern {fn_symbol} ditambahkan ke {path_str}")
+                  print(f"[PATCHED-DECL] Deklarasi extern {fn_symbols[0]} ditambahkan ke {path_str}")
                   changed = True
 
               if changed:
                   p.write_text(text)
               else:
-                  print(f"[OK] Deklarasi & hook {fn_symbol} sudah lengkap di {path_str}")
+                  print(f"[OK] Deklarasi & hook {fn_symbols[0]} sudah lengkap di {path_str}")
 
-          # 1. fs/exec.c
           patch_hook(
               "fs/exec.c",
-              "ksu_handle_execveat",
-              r'^(?:static\s+)?int\s+do_execveat_common\s*\(',
+              ["ksu_execveat_hook", "ksu_handle_execveat", "ksu_handle_execveat_sucompat"],
+              r'^[^\n]*\bdo_execveat_common\s*\(',
               "#ifdef CONFIG_KSU\n"
               "extern bool ksu_execveat_hook __read_mostly;\n"
               "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,\n"
@@ -186,11 +172,10 @@ jobs:
               "#endif"
           )
 
-          # 2. fs/open.c
           patch_hook(
               "fs/open.c",
-              "ksu_handle_faccessat",
-              r'^SYSCALL_DEFINE3\s*\(\s*faccessat\b',
+              ["ksu_handle_faccessat"],
+              r'^[^\n]*\bfaccessat\b',
               "#ifdef CONFIG_KSU\n"
               "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode,\n"
               "\t\t\t\tint *flags);\n"
@@ -201,11 +186,10 @@ jobs:
               "#endif"
           )
 
-          # 3. fs/read_write.c
           patch_hook(
               "fs/read_write.c",
-              "ksu_handle_vfs_read",
-              r'^ssize_t\s+vfs_read\s*\(',
+              ["ksu_vfs_read_hook", "ksu_handle_vfs_read"],
+              r'^[^\n]*\bvfs_read\s*\(',
               "#ifdef CONFIG_KSU\n"
               "extern bool ksu_vfs_read_hook __read_mostly;\n"
               "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr,\n"
@@ -218,11 +202,10 @@ jobs:
               "#endif"
           )
 
-          # 4. fs/stat.c
           patch_hook(
               "fs/stat.c",
-              "ksu_handle_stat",
-              r'^int\s+vfs_statx\s*\(',
+              ["ksu_handle_stat"],
+              r'^[^\n]*\bvfs_statx\s*\(',
               "#ifdef CONFIG_KSU\n"
               "extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n"
               "#endif\n",
@@ -232,11 +215,10 @@ jobs:
               "#endif"
           )
 
-          # 5. drivers/input/input.c
           patch_hook(
               "drivers/input/input.c",
-              "ksu_handle_input_handle_event",
-              r'^void\s+input_event\s*\(',
+              ["ksu_input_hook", "ksu_handle_input_handle_event"],
+              r'^[^\n]*\binput_event\s*\(',
               "#ifdef CONFIG_KSU\n"
               "extern bool ksu_input_hook __read_mostly;\n"
               "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n"
@@ -255,7 +237,6 @@ jobs:
           import re
           from pathlib import Path
 
-          # Patch KGSL bus_control=false & interval_timeout=100ms setelah pembacaan DT
           patched = False
           for cfile in Path("drivers/gpu/msm").glob("*.c"):
               txt = cfile.read_text()
@@ -443,10 +424,8 @@ jobs:
           mv ak3_repo/AnyKernel3 ./AnyKernel3
           rm -rf ak3_repo
 
-          # Hapus semua sisa dtb/dtbo/.img agar memakai dtbo bawaan ROM
           rm -f AnyKernel3/*.img AnyKernel3/dtb AnyKernel3/dtbo
 
-          # Hanya masukkan Image.gz dan dtb (tanpa dtbo)
           cp -f out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
           find out/arch/arm64/boot/dts/qcom -name "*.dtb" -exec cat {} + > AnyKernel3/dtb
 
@@ -458,7 +437,6 @@ jobs:
             sed -i "s|device.name4=.*|device.name4=excalibur|g" AnyKernel3/anykernel.sh
             sed -i "s|device.name5=.*|device.name5=gram|g" AnyKernel3/anykernel.sh
 
-            # Otomatis pasang skrip KGSL Adreno 618 ke /data/adb/service.d saat flash
             cat << 'AK3_EOF' >> AnyKernel3/anykernel.sh
 
           if [ -d "/data/adb" ]; then
