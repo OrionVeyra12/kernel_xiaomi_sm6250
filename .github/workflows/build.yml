@@ -74,6 +74,8 @@ jobs:
           ksu_kbuild = Path("drivers/kernelsu/Kbuild")
           if ksu_kbuild.exists():
               kb_txt = ksu_kbuild.read_text()
+              print("=== ISI DRIVERS/KERNELSU/KBUILD ===")
+              print(kb_txt)
               kb_new = re.sub(
                   r'\$\(error\s+-- KernelSU-Next: No hooks were defined[^)]*\)',
                   '$(info -- KernelSU-Next: Manual hooks verified by NeZhaV1)',
@@ -83,19 +85,20 @@ jobs:
                   ksu_kbuild.write_text(kb_new)
                   print("[PATCHED] Pengecekan hook Kbuild disesuaikan untuk build out-of-tree (O=out)")
 
-          # 0B. Tambahkan flag kompatibilitas Clang 16 ke drivers/kernelsu/Makefile
+          # 0B. Paksa aktifkan macro hook & flag kompatibilitas Clang 16 ke drivers/kernelsu/Makefile
           ksu_mk = Path("drivers/kernelsu/Makefile")
           if ksu_mk.exists():
               mk_txt = ksu_mk.read_text()
               extra_flags = (
-                  "\n# NeZhaV1 Clang 16 & Linux 4.14 compatibility flags\n"
+                  "\n# NeZhaV1 Manual Hook & Linux 4.14 compatibility flags\n"
+                  "ccflags-y += -DCONFIG_KSU_MANUAL_HOOK -DKSU_MANUAL_HOOK\n"
                   "ccflags-y += -Wno-error -Wno-declaration-after-statement "
                   "-Wno-implicit-function-declaration -Wno-incompatible-function-pointer-types "
                   "-Wno-int-conversion -Wno-unused-variable -Wno-unused-function -Wno-typedef-redefinition\n"
               )
-              if "NeZhaV1 Clang 16" not in mk_txt:
+              if "NeZhaV1 Manual Hook" not in mk_txt:
                   ksu_mk.write_text(mk_txt + extra_flags)
-                  print("[PATCHED] Flag kompatibilitas Clang 16 ditambahkan ke drivers/kernelsu/Makefile")
+                  print("[PATCHED] Macro manual hook & flag Clang 16 ditambahkan ke drivers/kernelsu/Makefile")
 
           # 0C. Fix header Linux 4.14 di seluruh drivers/kernelsu/*.c
           types_blob = ""
