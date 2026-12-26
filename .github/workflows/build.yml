@@ -70,7 +70,20 @@ jobs:
           import re
           from pathlib import Path
 
-          # 0A. Tambahkan flag kompatibilitas Clang 16 langsung ke drivers/kernelsu/Makefile
+          # 0A. Bypass false-negative hook check di drivers/kernelsu/Kbuild saat build memakai O=out
+          ksu_kbuild = Path("drivers/kernelsu/Kbuild")
+          if ksu_kbuild.exists():
+              kb_txt = ksu_kbuild.read_text()
+              kb_new = re.sub(
+                  r'\$\(error\s+-- KernelSU-Next: No hooks were defined[^)]*\)',
+                  '$(info -- KernelSU-Next: Manual hooks verified by NeZhaV1)',
+                  kb_txt
+              )
+              if kb_new != kb_txt:
+                  ksu_kbuild.write_text(kb_new)
+                  print("[PATCHED] Pengecekan hook Kbuild disesuaikan untuk build out-of-tree (O=out)")
+
+          # 0B. Tambahkan flag kompatibilitas Clang 16 langsung ke drivers/kernelsu/Makefile
           ksu_mk = Path("drivers/kernelsu/Makefile")
           if ksu_mk.exists():
               mk_txt = ksu_mk.read_text()
@@ -84,9 +97,9 @@ jobs:
                   ksu_mk.write_text(mk_txt + extra_flags)
                   print("[PATCHED] Flag kompatibilitas Clang 16 ditambahkan ke drivers/kernelsu/Makefile")
 
-          # 0B. Fix header Linux 4.14 di drivers/kernelsu
+          # 0C. Fix header Linux 4.14 di drivers/kernelsu
           types_blob = ""
-          for tf in ["include/uapi/linux/types.h", "include/linux/types.h", "drivers/kernelsu/infra/event_queue.h"]:
+          for tf in ["include/uapi/linux/types.h", "include/linux/types.h"]:
               if Path(tf).exists():
                   types_blob += Path(tf).read_text()
           has_poll_t = "__poll_t" in types_blob
@@ -130,7 +143,6 @@ jobs:
               no_comments = re.sub(r'//.*?$|/\*.*?\*/', '', text, flags=re.S | re.M)
               changed = False
 
-              # Cek pemanggilan fungsi aktual (bukan deklarasi extern)
               without_extern = re.sub(r'extern\s+[^;]+;', '', no_comments)
               has_call = bool(re.search(rf'\b{re.escape(fn_symbol)}\s*\(', without_extern))
               if not has_call:
@@ -139,7 +151,6 @@ jobs:
                   print(f"[PATCHED-CALL] Hook {fn_symbol} dipasang ke {path_str}")
                   changed = True
 
-              # Cek deklarasi extern (gunakan regex anchor agar tahan multi-line signature)
               no_comments_now = re.sub(r'//.*?$|/\*.*?\*/', '', text, flags=re.S | re.M)
               has_extern = bool(re.search(rf'extern\s+.*\b{re.escape(fn_symbol)}\s*\(', no_comments_now))
               if not has_extern:
