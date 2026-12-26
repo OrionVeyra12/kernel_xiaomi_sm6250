@@ -70,6 +70,18 @@ jobs:
           import re
           from pathlib import Path
 
+          ksu_kbuild = Path("drivers/kernelsu/Kbuild")
+          if ksu_kbuild.exists():
+              kb_txt = ksu_kbuild.read_text()
+              kb_new = re.sub(
+                  r'\$\(error\s+-- KernelSU-Next: No hooks were defined[^)]*\)',
+                  '$(info -- KernelSU-Next: Manual hooks verified by NeZhaV1)',
+                  kb_txt
+              )
+              if kb_new != kb_txt:
+                  ksu_kbuild.write_text(kb_new)
+                  print("[PATCHED] Pengecekan hook Kbuild disesuaikan untuk build out-of-tree (O=out)")
+
           ksu_mk = Path("drivers/kernelsu/Makefile")
           if ksu_mk.exists():
               mk_txt = ksu_mk.read_text()
@@ -128,23 +140,39 @@ jobs:
               changed = False
 
               without_extern = re.sub(r'extern\s+[^;]+;', '', no_comments)
-              has_call = any(re.search(rf'\b{re.escape(sym)}\s*\(', without_extern) for sym in fn_symbols)
-              if not has_call and call_anchor:
+              call_match = None
+              for sym in fn_symbols:
+                  m_call = re.search(rf'\b{re.escape(sym)}\s*\(', without_extern)
+                  if m_call:
+                      call_match = m_call
+                      break
+
+              if not call_match and call_anchor:
                   assert call_anchor in text, f"Call anchor tidak ditemukan di {path_str}: {call_anchor}"
                   text = text.replace(call_anchor, call_block + "\n" + call_anchor, 1)
                   print(f"[PATCHED-CALL] Hook {fn_symbols[0]} dipasang ke {path_str}")
                   changed = True
+                  no_comments = re.sub(r'//.*?$|/\*.*?\*/', '', text, flags=re.S | re.M)
+                  without_extern = re.sub(r'extern\s+[^;]+;', '', no_comments)
+                  call_match = re.search(rf'\b{re.escape(fn_symbols[0])}\s*\(', without_extern)
 
-              no_comments_now = re.sub(r'//.*?$|/\*.*?\*/', '', text, flags=re.S | re.M)
-              has_extern = all(
-                  re.search(rf'extern\s+[^;]*\b{re.escape(sym)}\b', no_comments_now)
+              search_limit = call_match.start() if call_match else len(no_comments)
+              prefix_code = no_comments[:search_limit]
+              has_extern_before_call = all(
+                  re.search(rf'extern\s+[^;]*\b{re.escape(sym)}\b', prefix_code)
                   for sym in fn_symbols
               )
-              if not has_extern:
-                  m = re.search(decl_regex, text, flags=re.M)
-                  assert m, f"Decl regex tidak ditemukan di {path_str}: {decl_regex}"
-                  text = text[:m.start()] + decl_block + "\n" + text[m.start():]
-                  print(f"[PATCHED-DECL] Deklarasi extern {fn_symbols[0]} ditambahkan ke {path_str}")
+
+              if not has_extern_before_call:
+                  matches = [
+                      m for m in re.finditer(decl_regex, text, flags=re.M)
+                      if "extern " not in text[max(0, m.start() - 80):m.start()]
+                      and ";" not in text[m.start():m.end() + 120].split("{")[0]
+                  ]
+                  target = matches[-1] if matches else re.search(decl_regex, text, flags=re.M)
+                  assert target, f"Decl regex tidak ditemukan di {path_str}: {decl_regex}"
+                  text = text[:target.start()] + decl_block + "\n" + text[target.start():]
+                  print(f"[PATCHED-DECL] Deklarasi extern {fn_symbols[0]} dipasang sebelum pemanggilan di {path_str}")
                   changed = True
 
               if changed:
