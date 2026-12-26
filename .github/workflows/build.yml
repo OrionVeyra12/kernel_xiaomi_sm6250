@@ -70,7 +70,7 @@ jobs:
           import re
           from pathlib import Path
 
-          # 0A. Bypass false-negative hook check di drivers/kernelsu/Kbuild saat O=out
+          # 0A. Bypass false-negative hook check di drivers/kernelsu/Kbuild saat build O=out
           ksu_kbuild = Path("drivers/kernelsu/Kbuild")
           if ksu_kbuild.exists():
               kb_txt = ksu_kbuild.read_text()
@@ -134,40 +134,39 @@ jobs:
                   cfile.write_text("/* NEZHAV1_KSU_414_COMPAT */\n" + compat_header + txt)
                   print(f"[PATCHED] Header kompatibilitas 4.14 ditambahkan ke {cfile}")
 
-          def patch_hook_clean(path_str, clean_regex, decl_regex, decl_block, call_anchor, call_block):
+          def inject_top_extern(path_str, clean_regex, extern_block, call_anchor, call_block):
               p = Path(path_str)
               if not p.exists():
                   print(f"[SKIP] {path_str} tidak ditemukan")
                   return
               text = p.read_text()
 
-              # Bersihkan blok #ifdef CONFIG_KSU extern lama agar tidak duplikat atau salah posisi
+              # Bersihkan blok #ifdef CONFIG_KSU extern lama agar tidak bentrok
               text = re.sub(clean_regex, '', text)
 
-              # Pastikan pemanggilan hook di dalam fungsi terpasang
+              # Pastikan pemanggilan hook di dalam fungsi sudah terpasang
               no_comments = re.sub(r'//.*?$|/\*.*?\*/', '', text, flags=re.S | re.M)
-              first_fn = call_block.splitlines()[1].strip()
-              if first_fn not in no_comments and call_anchor in text:
+              first_call_line = call_block.splitlines()[1].strip()
+              if first_call_line not in no_comments and call_anchor in text:
                   text = text.replace(call_anchor, call_block + "\n" + call_anchor, 1)
                   print(f"[PATCHED-CALL] Hook dipasang ke {path_str}")
 
-              # Pasang deklarasi extern tepat di atas definisi fungsi target
-              matches = [
-                  m for m in re.finditer(decl_regex, text, flags=re.M)
-                  if "extern " not in text[max(0, m.start() - 80):m.start()]
-                  and ";" not in text[m.start():m.end() + 120].split("{")[0]
-              ]
-              target = matches[-1] if matches else re.search(decl_regex, text, flags=re.M)
-              assert target, f"Decl regex tidak ditemukan di {path_str}: {decl_regex}"
-              text = text[:target.start()] + decl_block + "\n" + text[target.start():]
-              p.write_text(text)
-              print(f"[PATCHED-DECL] Extern dipasang tepat sebelum definisi fungsi di {path_str}")
+              # Sisipkan extern tepat setelah blok #include paling atas (sebelum fungsi pertama)
+              lines = text.splitlines(keepends=True)
+              insert_idx = 0
+              for idx, line in enumerate(lines[:180]):
+                  if re.match(r'^\s*#\s*include\s+[<"]', line):
+                      insert_idx = idx + 1
+
+              lines.insert(insert_idx, "\n" + extern_block + "\n")
+              p.write_text("".join(lines))
+              print(f"[PATCHED-TOP-EXTERN] Extern dipasang di baris {insert_idx + 1} pada {path_str}")
 
           # 1. fs/exec.c
-          patch_hook_clean(
+          inject_top_extern(
               "fs/exec.c",
-              r'(?ms)^#ifdef CONFIG_KSU\s*\n(?:[^\n]*ksu_(?:execveat_hook|handle_execveat)[^\n]*\n)+#endif\s*\n?',
-              r'(?m)^[^\S\r\n]*(?:static\s+)?int\s+do_execveat_common\s*\(',
+              r'(?ms)^(?:/\* NEZHAV1_EXEC_EXTERN \*/\s*\n)?#ifdef CONFIG_KSU\s*\n(?:[^\n]*ksu_(?:execveat_hook|handle_execveat)[^\n]*\n)+#endif\s*\n?',
+              "/* NEZHAV1_EXEC_EXTERN */\n"
               "#ifdef CONFIG_KSU\n"
               "extern bool ksu_execveat_hook __read_mostly;\n"
               "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,\n"
@@ -185,10 +184,10 @@ jobs:
           )
 
           # 2. fs/open.c
-          patch_hook_clean(
+          inject_top_extern(
               "fs/open.c",
-              r'(?ms)^#ifdef CONFIG_KSU\s*\n(?:[^\n]*ksu_handle_faccessat[^\n]*\n)+#endif\s*\n?',
-              r'(?m)^[^\S\r\n]*SYSCALL_DEFINE3\s*\(\s*faccessat\b',
+              r'(?ms)^(?:/\* NEZHAV1_OPEN_EXTERN \*/\s*\n)?#ifdef CONFIG_KSU\s*\n(?:[^\n]*ksu_handle_faccessat[^\n]*\n)+#endif\s*\n?',
+              "/* NEZHAV1_OPEN_EXTERN */\n"
               "#ifdef CONFIG_KSU\n"
               "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode,\n"
               "\t\t\t\tint *flags);\n"
@@ -200,10 +199,10 @@ jobs:
           )
 
           # 3. fs/read_write.c
-          patch_hook_clean(
+          inject_top_extern(
               "fs/read_write.c",
-              r'(?ms)^#ifdef CONFIG_KSU\s*\n(?:[^\n]*ksu_(?:vfs_read_hook|handle_vfs_read)[^\n]*\n)+#endif\s*\n?',
-              r'(?m)^[^\S\r\n]*(?:ssize_t|long)\s+vfs_read\s*\(',
+              r'(?ms)^(?:/\* NEZHAV1_RW_EXTERN \*/\s*\n)?#ifdef CONFIG_KSU\s*\n(?:[^\n]*ksu_(?:vfs_read_hook|handle_vfs_read)[^\n]*\n)+#endif\s*\n?',
+              "/* NEZHAV1_RW_EXTERN */\n"
               "#ifdef CONFIG_KSU\n"
               "extern bool ksu_vfs_read_hook __read_mostly;\n"
               "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr,\n"
@@ -217,10 +216,10 @@ jobs:
           )
 
           # 4. fs/stat.c
-          patch_hook_clean(
+          inject_top_extern(
               "fs/stat.c",
-              r'(?ms)^#ifdef CONFIG_KSU\s*\n(?:[^\n]*ksu_handle_stat[^\n]*\n)+#endif\s*\n?',
-              r'(?m)^[^\S\r\n]*int\s+vfs_statx\s*\(',
+              r'(?ms)^(?:/\* NEZHAV1_STAT_EXTERN \*/\s*\n)?#ifdef CONFIG_KSU\s*\n(?:[^\n]*ksu_handle_stat[^\n]*\n)+#endif\s*\n?',
+              "/* NEZHAV1_STAT_EXTERN */\n"
               "#ifdef CONFIG_KSU\n"
               "extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n"
               "#endif",
@@ -231,10 +230,10 @@ jobs:
           )
 
           # 5. drivers/input/input.c
-          patch_hook_clean(
+          inject_top_extern(
               "drivers/input/input.c",
-              r'(?ms)^#ifdef CONFIG_KSU\s*\n(?:[^\n]*ksu_(?:input_hook|handle_input_handle_event)[^\n]*\n)+#endif\s*\n?',
-              r'(?m)^[^\S\r\n]*void\s+input_event\s*\(',
+              r'(?ms)^(?:/\* NEZHAV1_INPUT_EXTERN \*/\s*\n)?#ifdef CONFIG_KSU\s*\n(?:[^\n]*ksu_(?:input_hook|handle_input_handle_event)[^\n]*\n)+#endif\s*\n?',
+              "/* NEZHAV1_INPUT_EXTERN */\n"
               "#ifdef CONFIG_KSU\n"
               "extern bool ksu_input_hook __read_mostly;\n"
               "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n"
@@ -246,6 +245,8 @@ jobs:
               "#endif"
           )
           EOF
+          grep -n "ksu_execveat_hook" fs/exec.c || true
+          grep -n "ksu_vfs_read_hook" fs/read_write.c || true
 
       - name: Patch Adreno 618 KGSL Defaults (Post-DT)
         run: |
@@ -432,13 +433,15 @@ jobs:
       - name: Pack AnyKernel3 & Upload Kernel Zip (Final Without DTBO)
         id: pack
         run: |
-          git clone --depth=1 --filter=blob:none --sparse \
-            -b a https://github.com/OrionVeyra12/kernel_xiaomi_sm6250.git ak3_repo
-          cd ak3_repo
-          git sparse-checkout set AnyKernel3
-          cd ..
-          mv ak3_repo/AnyKernel3 ./AnyKernel3
-          rm -rf ak3_repo
+          if [ ! -d "AnyKernel3" ]; then
+            git clone --depth=1 --filter=blob:none --sparse \
+              -b a https://github.com/OrionVeyra12/kernel_xiaomi_sm6250.git ak3_repo
+            cd ak3_repo
+            git sparse-checkout set AnyKernel3
+            cd ..
+            mv ak3_repo/AnyKernel3 ./AnyKernel3
+            rm -rf ak3_repo
+          fi
 
           rm -f AnyKernel3/*.img AnyKernel3/dtb AnyKernel3/dtbo
 
