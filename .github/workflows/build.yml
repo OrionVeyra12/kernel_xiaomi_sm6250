@@ -184,19 +184,22 @@ jobs:
                   internal_h.write_text(ih_txt)
                   print("[PATCHED] Prototype path_umount ditambahkan ke fs/internal.h")
 
-          def inject_top_extern(path_str, clean_regex, extern_block, call_anchor, call_block):
+          def inject_top_extern(path_str, clean_regex, extern_block, call_anchors, call_block, verify_sym):
               p = Path(path_str)
-              if not p.exists():
-                  print(f"[SKIP] {path_str} tidak ditemukan")
-                  return
+              assert p.exists(), f"{path_str} tidak ditemukan!"
               text = p.read_text()
               text = re.sub(clean_regex, '', text)
 
               no_comments = re.sub(r'//.*?$|/\*.*?\*/', '', text, flags=re.S | re.M)
-              first_call_line = call_block.splitlines()[1].strip()
-              if first_call_line not in no_comments and call_anchor in text:
-                  text = text.replace(call_anchor, call_block + "\n" + call_anchor, 1)
-                  print(f"[PATCHED-CALL] Hook dipasang ke {path_str}")
+              if verify_sym not in no_comments:
+                  inserted_call = False
+                  for anchor in call_anchors:
+                      if anchor in text:
+                          text = text.replace(anchor, call_block + "\n" + anchor, 1)
+                          inserted_call = True
+                          print(f"[PATCHED-CALL] {verify_sym} dipasang ke {path_str}")
+                          break
+                  assert inserted_call, f"Semua call anchor gagal cocok di {path_str} untuk {verify_sym}!"
 
               lines = text.splitlines(keepends=True)
               insert_idx = 0
@@ -220,13 +223,14 @@ jobs:
               "extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,\n"
               "\t\t\t\t\tvoid *argv, void *envp, int *flags);\n"
               "#endif",
-              "\tif (IS_ERR(filename))",
+              ["\tif (IS_ERR(filename))"],
               "#ifdef CONFIG_KSU\n"
               "\tif (unlikely(ksu_execveat_hook))\n"
               "\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n"
               "\telse\n"
               "\t\tksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);\n"
-              "#endif"
+              "#endif",
+              "ksu_handle_execveat"
           )
 
           # 2. fs/open.c
@@ -238,10 +242,11 @@ jobs:
               "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode,\n"
               "\t\t\t\tint *flags);\n"
               "#endif",
-              "\tif (mode & ~S_IRWXO)",
+              ["\tif (mode & ~S_IRWXO)", "\tstruct path path;"],
               "#ifdef CONFIG_KSU\n"
               "\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n"
-              "#endif"
+              "#endif",
+              "ksu_handle_faccessat"
           )
 
           # 3. fs/read_write.c
@@ -254,11 +259,12 @@ jobs:
               "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr,\n"
               "\t\t\t       size_t *count_ptr, loff_t **pos);\n"
               "#endif",
-              "\tif (!(file->f_mode & FMODE_READ))",
+              ["\tif (!(file->f_mode & FMODE_READ))"],
               "#ifdef CONFIG_KSU\n"
               "\tif (unlikely(ksu_vfs_read_hook))\n"
               "\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n"
-              "#endif"
+              "#endif",
+              "ksu_handle_vfs_read"
           )
 
           # 4. fs/stat.c
@@ -269,10 +275,15 @@ jobs:
               "#ifdef CONFIG_KSU\n"
               "extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n"
               "#endif",
-              "\tif ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
+              [
+                  "\tif ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
+                  "\tif (flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
+                  "\tunsigned int lookup_flags = LOOKUP_FOLLOW | LOOKUP_AUTOMOUNT;"
+              ],
               "#ifdef CONFIG_KSU\n"
               "\tksu_handle_stat(&dfd, &filename, &flags);\n"
-              "#endif"
+              "#endif",
+              "ksu_handle_stat"
           )
 
           # 5. drivers/input/input.c
@@ -284,13 +295,17 @@ jobs:
               "extern bool ksu_input_hook __read_mostly;\n"
               "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n"
               "#endif",
-              "\tif (is_event_supported(type, dev->evbit, EV_MAX)) {",
+              ["\tif (is_event_supported(type, dev->evbit, EV_MAX)) {"],
               "#ifdef CONFIG_KSU\n"
               "\tif (unlikely(ksu_input_hook))\n"
               "\t\tksu_handle_input_handle_event(&type, &code, &value);\n"
-              "#endif"
+              "#endif",
+              "ksu_handle_input_handle_event"
           )
           EOF
+          echo "=== VERIFIKASI 5 MANUAL HOOK KSU ==="
+          grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|input_handle_event)\(" \
+            fs/exec.c fs/open.c fs/read_write.c fs/stat.c drivers/input/input.c
 
       - name: Patch Adreno 618 KGSL Defaults (Post-DT)
         run: |
@@ -387,6 +402,7 @@ jobs:
             -e CONFIG_KSU \
             -e CONFIG_KSU_MANUAL_HOOK \
             -d CONFIG_KPROBES \
+            -e CONFIG_OVERLAY_FS \
             -e CONFIG_SCHED_WALT \
             -e CONFIG_CPU_FREQ_GOV_SCHEDUTIL \
             -e CONFIG_LTO_NONE \
@@ -417,9 +433,9 @@ jobs:
 
           make "${MAKE_ARGS[@]}" olddefconfig
 
-          echo "=== VERIFIKASI KERNELRELEASE, WALT, LTO & COMPILER ==="
+          echo "=== VERIFIKASI KERNELRELEASE, OVERLAYFS, WALT, LTO & COMPILER ==="
           make "${MAKE_ARGS[@]}" -s kernelrelease || true
-          grep -E "CONFIG_LOCALVERSION|CONFIG_SCHED_WALT|CONFIG_CC_IS_|CONFIG_LD_IS_|CONFIG_LTO" out/.config || true
+          grep -E "CONFIG_LOCALVERSION|CONFIG_OVERLAY_FS|CONFIG_SCHED_WALT|CONFIG_CC_IS_|CONFIG_LD_IS_|CONFIG_LTO" out/.config || true
 
           make -j$(nproc --all) "${MAKE_ARGS[@]}" \
             KCFLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-unused-but-set-variable -Wno-bitwise-instead-of-logical -Wno-deprecated-non-prototype -Wno-single-bit-bitfield-constant-conversion -Wno-strict-prototypes -Wno-declaration-after-statement -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion" \
