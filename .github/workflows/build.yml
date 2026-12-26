@@ -84,9 +84,9 @@ jobs:
                   ksu_mk.write_text(mk_txt + extra_flags)
                   print("[PATCHED] Flag kompatibilitas Clang 16 ditambahkan ke drivers/kernelsu/Makefile")
 
-          # 0B. Fix header Linux 4.14 (sched/task.h, sched/signal.h, sched/mm.h, syscalls.h, poll.h, __poll_t, EPOLLIN)
+          # 0B. Fix header Linux 4.14 di drivers/kernelsu
           types_blob = ""
-          for tf in ["include/uapi/linux/types.h", "include/linux/types.h"]:
+          for tf in ["include/uapi/linux/types.h", "include/linux/types.h", "drivers/kernelsu/infra/event_queue.h"]:
               if Path(tf).exists():
                   types_blob += Path(tf).read_text()
           has_poll_t = "__poll_t" in types_blob
@@ -121,22 +121,14 @@ jobs:
                   cfile.write_text("/* NEZHAV1_KSU_414_COMPAT */\n" + compat_header + txt)
                   print(f"[PATCHED] Header kompatibilitas 4.14 ditambahkan ke {cfile}")
 
-          def patch_hook(path_str, fn_symbol, decl_anchor, decl_block, call_anchor, call_block):
+          def patch_hook(path_str, fn_symbol, decl_regex, decl_block, call_anchor, call_block):
               p = Path(path_str)
               if not p.exists():
                   print(f"[SKIP] {path_str} tidak ditemukan")
                   return
               text = p.read_text()
-              # Hapus komentar C/C++ sementara hanya untuk pengecekan apakah pemanggilan hook aktif benar-benar ada
               no_comments = re.sub(r'//.*?$|/\*.*?\*/', '', text, flags=re.S | re.M)
               changed = False
-
-              has_extern = bool(re.search(rf'extern\s+.*\b{re.escape(fn_symbol)}\s*\(', no_comments))
-              if not has_extern:
-                  assert decl_anchor in text, f"Decl anchor tidak ditemukan di {path_str}: {decl_anchor}"
-                  text = text.replace(decl_anchor, decl_block + "\n" + decl_anchor, 1)
-                  print(f"[PATCHED-DECL] Deklarasi extern {fn_symbol} ditambahkan ke {path_str}")
-                  changed = True
 
               # Cek pemanggilan fungsi aktual (bukan deklarasi extern)
               without_extern = re.sub(r'extern\s+[^;]+;', '', no_comments)
@@ -145,6 +137,16 @@ jobs:
                   assert call_anchor in text, f"Call anchor tidak ditemukan di {path_str}: {call_anchor}"
                   text = text.replace(call_anchor, call_block + "\n" + call_anchor, 1)
                   print(f"[PATCHED-CALL] Hook {fn_symbol} dipasang ke {path_str}")
+                  changed = True
+
+              # Cek deklarasi extern (gunakan regex anchor agar tahan multi-line signature)
+              no_comments_now = re.sub(r'//.*?$|/\*.*?\*/', '', text, flags=re.S | re.M)
+              has_extern = bool(re.search(rf'extern\s+.*\b{re.escape(fn_symbol)}\s*\(', no_comments_now))
+              if not has_extern:
+                  m = re.search(decl_regex, text, flags=re.M)
+                  assert m, f"Decl regex tidak ditemukan di {path_str}: {decl_regex}"
+                  text = text[:m.start()] + decl_block + "\n" + text[m.start():]
+                  print(f"[PATCHED-DECL] Deklarasi extern {fn_symbol} ditambahkan ke {path_str}")
                   changed = True
 
               if changed:
@@ -156,7 +158,7 @@ jobs:
           patch_hook(
               "fs/exec.c",
               "ksu_handle_execveat",
-              "static int do_execveat_common(int fd, struct filename *filename,",
+              r'^(?:static\s+)?int\s+do_execveat_common\s*\(',
               "#ifdef CONFIG_KSU\n"
               "extern bool ksu_execveat_hook __read_mostly;\n"
               "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,\n"
@@ -177,7 +179,7 @@ jobs:
           patch_hook(
               "fs/open.c",
               "ksu_handle_faccessat",
-              "SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)",
+              r'^SYSCALL_DEFINE3\s*\(\s*faccessat\b',
               "#ifdef CONFIG_KSU\n"
               "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode,\n"
               "\t\t\t\tint *flags);\n"
@@ -192,7 +194,7 @@ jobs:
           patch_hook(
               "fs/read_write.c",
               "ksu_handle_vfs_read",
-              "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)",
+              r'^ssize_t\s+vfs_read\s*\(',
               "#ifdef CONFIG_KSU\n"
               "extern bool ksu_vfs_read_hook __read_mostly;\n"
               "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr,\n"
@@ -209,7 +211,7 @@ jobs:
           patch_hook(
               "fs/stat.c",
               "ksu_handle_stat",
-              "int vfs_statx(int dfd, const char __user *filename, int flags,",
+              r'^int\s+vfs_statx\s*\(',
               "#ifdef CONFIG_KSU\n"
               "extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n"
               "#endif\n",
@@ -223,7 +225,7 @@ jobs:
           patch_hook(
               "drivers/input/input.c",
               "ksu_handle_input_handle_event",
-              "void input_event(struct input_dev *dev,",
+              r'^void\s+input_event\s*\(',
               "#ifdef CONFIG_KSU\n"
               "extern bool ksu_input_hook __read_mostly;\n"
               "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n"
