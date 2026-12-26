@@ -17,7 +17,7 @@ env:
   ARCH: arm64
   SUBARCH: arm64
   KBUILD_BUILD_USER: ZyraX
-  KBUILD_BUILD_HOST: GitLab  
+  KBUILD_BUILD_HOST: GitLab
 
 jobs:
   build:
@@ -343,6 +343,10 @@ jobs:
         run: |
           set -eo pipefail
 
+          # Hapus label -openela dari Makefile & file localversion agar nama kernel murni 4.14.357-NeZhaV1
+          sed -i 's/^EXTRAVERSION[[:space:]]*=[[:space:]]*-openela.*/EXTRAVERSION =/g' Makefile
+          rm -f localversion*
+
           if [ -f "arch/arm64/configs/miatoll_defconfig" ]; then
             DEFCONFIG="miatoll_defconfig"
           elif [ -f "arch/arm64/configs/vendor/miatoll-perf_defconfig" ]; then
@@ -378,6 +382,7 @@ jobs:
 
           ./scripts/config --file out/.config \
             --set-str CONFIG_LOCALVERSION "-${KERNEL_NAME}" \
+            -d CONFIG_LOCALVERSION_AUTO \
             -d CONFIG_WERROR \
             -e CONFIG_KSU \
             -e CONFIG_KSU_MANUAL_HOOK \
@@ -412,7 +417,8 @@ jobs:
 
           make "${MAKE_ARGS[@]}" olddefconfig
 
-          echo "=== VERIFIKASI CONFIG WALT, LTO & COMPILER ==="
+          echo "=== VERIFIKASI KERNELRELEASE, WALT, LTO & COMPILER ==="
+          make "${MAKE_ARGS[@]}" -s kernelrelease || true
           grep -E "CONFIG_LOCALVERSION|CONFIG_SCHED_WALT|CONFIG_CC_IS_|CONFIG_LD_IS_|CONFIG_LTO" out/.config || true
 
           make -j$(nproc --all) "${MAKE_ARGS[@]}" \
