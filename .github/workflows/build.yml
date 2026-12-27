@@ -167,7 +167,6 @@ jobs:
           ROOT = Path.cwd()
 
           def strip_ksu_blocks(text: str) -> str:
-              # Hapus #include susfs*.h
               text = re.sub(r'(?m)^[^\S\r\n]*#\s*include\s+[<"](?:linux/)?susfs[^>"]*[>"]\s*\n?', '', text)
               lines = text.splitlines(keepends=True)
               stack = []
@@ -273,7 +272,14 @@ jobs:
           \t\t\t\t\t  struct inode *inode,
           \t\t\t\t\t  int allow_dups)
           {
-          \treturn fsnotify_add_mark(mark, mark->group, inode, NULL, allow_dups);
+          \treturn fsnotify_add_mark(mark, inode, NULL, allow_dups);
+          }
+
+          static inline int fsnotify_add_inode_mark_locked(struct fsnotify_mark *mark,
+          \t\t\t\t\t\t struct inode *inode,
+          \t\t\t\t\t\t int allow_dups)
+          {
+          \treturn fsnotify_add_mark_locked(mark, inode, NULL, allow_dups);
           }
           """
 
