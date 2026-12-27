@@ -153,7 +153,7 @@ jobs:
           mkdir -p logs
           set -o pipefail
 
-          echo "=== 1. MEMBERSIHKAN TOTAL SISA SUSFS LAMA & HOOK 5.10 ===" | tee -a logs/step.log
+          echo "=== 1. MEMBERSIHKAN TOTAL SISA SUSFS LAMA (v1.5.5) ===" | tee -a logs/step.log
           rm -rf KernelSU KernelSU-Next drivers/kernelsu susfs4ksu
           rm -f fs/susfs.c fs/susfs.o include/linux/susfs.h include/linux/susfs_def.h include/linux/susfs_414_compat.h
           if [ -f "fs/Makefile" ]; then
@@ -165,6 +165,7 @@ jobs:
           from pathlib import Path
 
           ROOT = Path.cwd()
+          # Bersihkan blok sisa SUSFS lama jika ada yang ter-commit di source tree atau defconfig
           clean_targets = [
               "fs/namespace.c", "fs/proc_namespace.c", "fs/readdir.c", "fs/stat.c",
               "fs/open.c", "fs/exec.c", "fs/read_write.c", "fs/mount.h",
@@ -180,14 +181,9 @@ jobs:
               orig = txt
               txt = re.sub(r'(?m)^[^\S\r\n]*#include\s+[<"]linux/susfs[^>"]*[>"]\s*\n?', '', txt)
               txt = re.sub(r'(?ms)#ifdef\s+CONFIG_KSU_SUSFS[^\n]*\n(?:(?!#endif).)*?#endif\s*\n?', '', txt)
-              txt = re.sub(
-                  r'(?ms)#ifdef\s+CONFIG_KSU\s*\n(?:(?!#endif).)*(?:__ksu_is_allow_uid_for_current|ksu_su_compat_enabled|filename_lookup)(?:(?!#endif).)*?#endif\s*\n?',
-                  '',
-                  txt
-              )
               if txt != orig:
                   p.write_text(txt)
-                  print(f"[CLEANED] Sisa blok SUSFS / hook 5.10 dibersihkan dari {rel}")
+                  print(f"[CLEANED] Sisa blok SUSFS lama dibersihkan dari {rel}")
 
           for cfg in (ROOT / "arch/arm64/configs").rglob("*defconfig"):
               ctxt = cfg.read_text(errors="ignore")
@@ -225,10 +221,17 @@ jobs:
             exit 1
           fi
 
-          # Hanya salin source & header SUSFS v2.2.0 (JANGAN jalankan patch -p1 5.10 agar fs/*.c tetap bersih untuk 4.14)
           cp -f susfs4ksu/kernel_patches/fs/susfs.c fs/susfs.c
           cp -f susfs4ksu/kernel_patches/include/linux/susfs*.h include/linux/
           grep -E "SUSFS_VERSION" include/linux/susfs*.h | tee -a logs/step.log || true
+
+          PATCH_510=$(find susfs4ksu/kernel_patches -maxdepth 1 -name "50_add_susfs*.patch" | head -n 1)
+          if [ -n "$PATCH_510" ]; then
+            echo "=== 4. MENERAPKAN PATCH DASAR $(basename "$PATCH_510") ===" | tee -a logs/step.log
+            patch -p1 --fuzz=3 --forward --no-backup-if-mismatch < "$PATCH_510" 2>&1 | tee -a logs/step.log || true
+            find . -name "*.rej" -print -exec head -n 30 {} \; 2>&1 | tee -a logs/step.log || true
+            find . -name "*.rej" -o -name "*.orig" -delete || true
+          fi
 
           python3 - << 'EOF' 2>&1 | tee -a logs/step.log
           import re
@@ -249,9 +252,6 @@ jobs:
           #include <linux/sched/task.h>
           #include <linux/sched/signal.h>
           #include <linux/sched/mm.h>
-          #include <linux/cred.h>
-          #include <linux/uidgid.h>
-          #include <linux/pid.h>
           #include <linux/uaccess.h>
           #include <linux/string.h>
           #include <linux/namei.h>
@@ -261,9 +261,6 @@ jobs:
           #include <linux/kallsyms.h>
           #include <linux/time.h>
           #include <linux/timekeeping.h>
-
-          extern int path_umount(struct path *path, int flags);
-          extern struct rw_semaphore namespace_sem;
 
           #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)
           #ifndef mmap_read_lock
@@ -313,24 +310,7 @@ jobs:
           (ROOT / "include/linux/susfs_414_compat.h").write_text(compat_414)
           print("[PATCHED] include/linux/susfs_414_compat.h dibuat")
 
-          # 4B. Suntikkan susfs_414_compat.h ke susfs_def.h & susfs.h agar current_uid(), cred.h, uidgid.h selalu terdeklarasi
-          for hdr_name in ["include/linux/susfs_def.h", "include/linux/susfs.h"]:
-              hp = ROOT / hdr_name
-              if hp.exists():
-                  htxt = hp.read_text(errors="ignore")
-                  if "susfs_414_compat.h" not in htxt:
-                      htxt_new, n_sub = re.subn(
-                          r'(#define\s+_LINUX_SUSFS(?:_DEF)?_H[^\n]*\n)',
-                          r'\1#include <linux/susfs_414_compat.h>\n',
-                          htxt,
-                          count=1
-                      )
-                      if not n_sub:
-                          htxt_new = '#include <linux/susfs_414_compat.h>\n' + htxt
-                      hp.write_text(htxt_new)
-                      print(f"[PATCHED] susfs_414_compat.h disuntikkan ke {hdr_name}")
-
-          # 4C. Sesuaikan fs/susfs.c dari 5.10 ke Linux 4.14.357
+          # 4B. Sesuaikan fs/susfs.c dari 5.10 ke Linux 4.14.357
           susfs_c = ROOT / "fs/susfs.c"
           sc_txt = susfs_c.read_text(errors="ignore")
           if "susfs_414_compat.h" not in sc_txt:
@@ -359,18 +339,17 @@ jobs:
           def has_susfs_sym(sym):
               return bool(re.search(rf'\b{re.escape(sym)}\s*\(', susfs_h_blob))
 
-          # 4D. Deteksi otomatis seluruh field struct susfs_* pada task_struct dan struct mount
-          susfs_struct_fields = sorted(set(re.findall(r'->(susfs_[a-zA-Z0-9_]+)\b', susfs_h_blob)))
-
+          # 4C. Pastikan field struct khusus SUSFS v2.2.0 ada di task_struct & struct mount (pengganti ANDROID_KABI_RESERVE 5.10)
           sched_h = ROOT / "include/linux/sched.h"
           if sched_h.exists():
               sh_txt = sched_h.read_text(errors="ignore")
-              task_fields = []
-              for fld in susfs_struct_fields:
-                  if ("mnt" not in fld) and (fld not in sh_txt):
-                      task_fields.append(f"\tu64 {fld};")
-              if task_fields:
-                  inject_str = "\n#ifdef CONFIG_KSU_SUSFS\n" + "\n".join(task_fields) + "\n#endif\n"
+              extra_task_fields = []
+              if "susfs_task_state" in susfs_h_blob and "susfs_task_state" not in sh_txt:
+                  extra_task_fields.append("\tu64 susfs_task_state;")
+              if "susfs_last_fake_mnt_id" in susfs_h_blob and "susfs_last_fake_mnt_id" not in sh_txt:
+                  extra_task_fields.append("\tu64 susfs_last_fake_mnt_id;")
+              if extra_task_fields:
+                  inject_str = "\n#ifdef CONFIG_KSU_SUSFS\n" + "\n".join(extra_task_fields) + "\n#endif\n"
                   sh_txt_new, n_ins = re.subn(
                       r'(struct\s+task_struct\s*\{.*?)(^\};)',
                       lambda m: m.group(1) + inject_str + m.group(2),
@@ -380,32 +359,27 @@ jobs:
                   )
                   if n_ins:
                       sched_h.write_text(sh_txt_new)
-                      print(f"[PATCHED] Field {task_fields} ditambahkan ke struct task_struct")
+                      print(f"[PATCHED] Field {extra_task_fields} ditambahkan ke struct task_struct")
 
           mount_h = ROOT / "fs/mount.h"
           if mount_h.exists():
               mh_txt = mount_h.read_text(errors="ignore")
-              mnt_fields = []
-              for fld in susfs_struct_fields:
-                  if ("mnt" in fld) and (fld not in mh_txt):
-                      mnt_fields.append(f"\tint {fld};")
-              if mnt_fields:
-                  inject_mnt = "\n#ifdef CONFIG_KSU_SUSFS\n" + "\n".join(mnt_fields) + "\n#endif\n"
+              if "susfs_mnt_id_backup" in susfs_h_blob and "susfs_mnt_id_backup" not in mh_txt:
                   mh_txt_new, n_mins = re.subn(
                       r'(struct\s+mount\s*\{.*?)(^\};)',
-                      lambda m: m.group(1) + inject_mnt + m.group(2),
+                      lambda m: m.group(1) + "\n#ifdef CONFIG_KSU_SUSFS\n\tint susfs_mnt_id_backup;\n#endif\n" + m.group(2),
                       mh_txt,
                       count=1,
                       flags=re.S | re.M
                   )
                   if n_mins:
                       mh_txt = mh_txt_new
-                      print(f"[PATCHED] Field {mnt_fields} ditambahkan ke struct mount")
+                      print("[PATCHED] susfs_mnt_id_backup ditambahkan ke struct mount")
               if "extern struct rw_semaphore namespace_sem;" not in mh_txt:
                   mh_txt += "\nextern struct rw_semaphore namespace_sem;\n"
               mount_h.write_text(mh_txt)
 
-          # 4E. Ekspos namespace_sem, backport path_umount & susfs_init() di fs/namespace.c
+          # 4D. Ekspos namespace_sem, backport path_umount & susfs_init() di fs/namespace.c
           ns_path = ROOT / "fs/namespace.c"
           if ns_path.exists():
               ns_txt = ns_path.read_text()
@@ -473,12 +447,12 @@ jobs:
                   )
                   internal_h.write_text(ih_txt)
 
-          # 4F. Hook VFS, Procfs & SELinux SUSFS v2.2.0 yang terkalibrasi signature untuk Linux 4.14
+          # 4E. Hook VFS, Procfs & SELinux SUSFS v2.2.0 yang terkalibrasi signature untuk Linux 4.14
           pns = ROOT / "fs/proc_namespace.c"
           if pns.exists():
               ptxt = pns.read_text()
               if "CONFIG_KSU_SUSFS" not in ptxt:
-                  ptxt = '#ifdef CONFIG_KSU_SUSFS\n#include <linux/cred.h>\n#include <linux/uidgid.h>\n#include <linux/susfs.h>\n#include <linux/susfs_def.h>\n#endif\n' + ptxt
+                  ptxt = '#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs.h>\n#include <linux/susfs_def.h>\n#endif\n' + ptxt
                   if has_susfs_sym("susfs_is_mnt_devname_ksu"):
                       cond = "susfs_is_mnt_devname_ksu(mnt)"
                   elif has_susfs_sym("susfs_is_sus_mount"):
@@ -498,6 +472,7 @@ jobs:
           m_sus_inode_sig = re.search(r'\bsusfs_is_inode_sus_path\s*\(([^)]*)\)', susfs_h_blob)
           if m_sus_inode_sig:
               sig_params = [x.strip() for x in m_sus_inode_sig.group(1).split(",") if x.strip()]
+              # Susun pemanggilan yang cocok dengan signature asli susfs.h
               if len(sig_params) == 1 and "inode" in sig_params[0]:
                   tmmu = ROOT / "fs/proc/task_mmu.c"
                   if tmmu.exists():
@@ -570,7 +545,7 @@ jobs:
                   avc_c.write_text(atxt)
                   print("[PATCHED] Hook AVC log spoofing dipasang ke security/selinux/avc.c")
 
-          # 4G. Daftarkan fs/susfs.o & menu Kconfig dinamis SUSFS v2.2.0
+          # 4F. Daftarkan fs/susfs.o & menu Kconfig dinamis SUSFS v2.2.0
           fs_mk = ROOT / "fs/Makefile"
           if fs_mk.exists():
               fs_mk.write_text(
@@ -612,7 +587,7 @@ jobs:
               ksu_kconfig.write_text(kc_txt)
               print(f"[PATCHED] Menu Kconfig SUSFS v2.2.0 ({len(susfs_configs)} opsi) ditambahkan ke drivers/kernelsu/Kconfig")
 
-          # 4H. Buat bridge C file v2.2.0 otomatis sesuai signature di include/linux/susfs.h
+          # 4G. Buat bridge C file v2.2.0 otomatis sesuai signature di include/linux/susfs.h
           ksu_blob = "\n".join(p.read_text(errors="ignore") for p in (ROOT / "drivers/kernelsu").rglob("*.[ch]"))
 
           has_is_ksu_domain = bool(re.search(r'\bbool\s+is_ksu_domain\s*\(\s*void\s*\)', ksu_blob))
@@ -657,8 +632,6 @@ jobs:
               bridge_lines.append('extern void try_umount(uid_t uid);')
           if has_su_compat_bool:
               bridge_lines.append('extern bool ksu_su_compat_enabled;')
-          else:
-              bridge_lines.append('bool ksu_su_compat_enabled = true;')
           if has_enable_sucompat:
               bridge_lines.append('extern void ksu_enable_sucompat(void);')
               bridge_lines.append('extern void ksu_disable_sucompat(void);')
@@ -715,7 +688,7 @@ jobs:
               bridge_lines += ['', 'void ksu_susfs_enable_sus_su(void)', '{']
               if has_enable_sucompat:
                   bridge_lines.append('\tksu_enable_sucompat();')
-              else:
+              elif has_su_compat_bool:
                   bridge_lines.append('\tksu_su_compat_enabled = true;')
               bridge_lines.append('}')
 
@@ -723,7 +696,7 @@ jobs:
               bridge_lines += ['', 'void ksu_susfs_disable_sus_su(void)', '{']
               if has_enable_sucompat:
                   bridge_lines.append('\tksu_disable_sucompat();')
-              else:
+              elif has_su_compat_bool:
                   bridge_lines.append('\tksu_su_compat_enabled = false;')
               bridge_lines.append('}')
 
@@ -1382,12 +1355,6 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
           )
-
-          for f in include/linux/susfs_def.h include/linux/susfs.h fs/proc_namespace.c; do
-            if [ -f "$f" ] && ! grep -q "linux/cred.h" "$f"; then
-              sed -i '1i #include <linux/cred.h>\n#include <linux/uidgid.h>' "$f"
-            fi
-          done
 
           make "${MAKE_ARGS[@]}" "$DEFCONFIG" 2>&1 | tee -a logs/step.log
 
