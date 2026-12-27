@@ -1191,6 +1191,8 @@ jobs:
             -e CONFIG_KSU_SUSFS_OPEN_REDIRECT \
             -e CONFIG_KSU_SUSFS_SUS_SU \
             -e CONFIG_OVERLAY_FS \
+            -e CONFIG_OVERLAY_FS_REDIRECT_DIR \
+            -e CONFIG_OVERLAY_FS_INDEX \
             -e CONFIG_SCHED_WALT \
             -e CONFIG_CPU_FREQ_GOV_SCHEDUTIL \
             -e CONFIG_CPU_BOOST \
