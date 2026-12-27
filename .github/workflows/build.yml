@@ -1030,23 +1030,26 @@ jobs:
             KCFLAGS="-Wno-unknown-warning-option -march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-unused-but-set-variable -Wno-unused-variable -Wno-unused-function -Wno-void-pointer-to-int-cast -Wno-typedef-redefinition -Wno-bitwise-instead-of-logical -Wno-deprecated-non-prototype -Wno-single-bit-bitfield-constant-conversion -Wno-strict-prototypes -Wno-declaration-after-statement -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion" \
             Image.gz dtbs 2>&1 | tee build.log
 
-          # Sinkronkan config_data.gz (/proc/config.gz) dengan out/.config jika kernel/Makefile memakai fragmen defconfig lama
-          if ! zcat out/kernel/config_data.gz | grep -q "CONFIG_THINLTO=y"; then
+          # Ekstrak config_data.gz ke file teks sementara agar bebas dari SIGPIPE (gzip: stdout: Broken pipe)
+          gzip -dc out/kernel/config_data.gz > /tmp/config_data.txt
+          if ! grep -q "CONFIG_THINLTO=y" /tmp/config_data.txt; then
             echo "[FIX] Menyinkronkan out/kernel/config_data.gz dengan out/.config..." | tee -a build.log
             gzip -n -f -9 -c out/.config > out/kernel/config_data.gz
             rm -f out/kernel/configs.o
             make -j$(nproc --all) "${MAKE_ARGS[@]}" Image.gz 2>&1 | tee -a build.log
+            gzip -dc out/kernel/config_data.gz > /tmp/config_data.txt
           fi
 
           echo "=== VERIFIKASI PASCA-COMPILE (autoconf.h, config_data.gz & compile.h) ==="
           grep -E "CONFIG_(THINLTO|LTO_CLANG|LTO_NONE|HZ|SCHED_WALT|OVERLAY_FS|KSU_SUSFS)" out/include/generated/autoconf.h || true
-          zcat out/kernel/config_data.gz | grep -E "CONFIG_(THINLTO|LTO_CLANG|LTO_NONE|HZ=|SCHED_WALT|OVERLAY_FS|KSU_SUSFS)" || true
+          grep -E "CONFIG_(THINLTO|LTO_CLANG|LTO_NONE|HZ=|SCHED_WALT|OVERLAY_FS|KSU_SUSFS)" /tmp/config_data.txt || true
           cat out/include/generated/compile.h || true
 
           grep -q "#define CONFIG_THINLTO 1" out/include/generated/autoconf.h
           grep -q "#define CONFIG_HZ 300" out/include/generated/autoconf.h
-          zcat out/kernel/config_data.gz | grep -q "CONFIG_THINLTO=y"
-          zcat out/kernel/config_data.gz | grep -q "CONFIG_HZ=300"
+          grep -q "CONFIG_THINLTO=y" /tmp/config_data.txt
+          grep -q "CONFIG_HZ=300" /tmp/config_data.txt
+          rm -f /tmp/config_data.txt
 
       - name: Separate Error, Error1, Error2 & Warning Logs (Outer Summary)
         if: always()
