@@ -58,16 +58,24 @@ jobs:
 
           DOWNLOADED=0
           for SPEC in \
-            "14.1.5|https://github.com/ZyCromerZ/SDClang.git" \
-            "main|https://github.com/ZyCromerZ/SDClang.git" \
-            "14.1.5|https://gitlab.com/ZyCromerZ/SDClang.git" \
-            "main|https://gitlab.com/ZyCromerZ/SDClang.git" \
-            "main|https://gitlab.com/ZyCromerZ/sdclang-14.git"; do
+            "default|https://github.com/ZyCromerZ/sdclang-14.1.5.git" \
+            "14.1.5|https://github.com/thankyoumario/proprietary_vendor_qcom_sdclang.git" \
+            "14|https://github.com/thankyoumario/proprietary_vendor_qcom_sdclang.git" \
+            "14.1.5|https://gitlab.com/ThankYouMario/proprietary_vendor_qcom_sdclang.git" \
+            "14.1.5|https://github.com/ZyCromerZ/SDClang.git"; do
             BR="${SPEC%%|*}"
             URL="${SPEC#*|}"
             echo "Mencoba clone $URL (branch: $BR)..." | tee -a logs/step.log
-            if git clone --depth=1 -b "$BR" "$URL" "$HOME/toolchains/sdclang" >>logs/step.log 2>&1; then
+            if [ "$BR" = "default" ]; then
+              git clone --depth=1 "$URL" "$HOME/toolchains/sdclang" >>logs/step.log 2>&1 || true
+            else
+              git clone --depth=1 -b "$BR" "$URL" "$HOME/toolchains/sdclang" >>logs/step.log 2>&1 || true
+            fi
+
+            CLANG_CHECK=$(find "$HOME/toolchains/sdclang" -path "*/bin/clang" | head -n 1)
+            if [ -n "$CLANG_CHECK" ] && [ -x "$(dirname "$CLANG_CHECK")/ld.lld" ]; then
               DOWNLOADED=1
+              echo "Paket lengkap SDClang 14.1.5 + ld.lld asli ditemukan di $URL" | tee -a logs/step.log
               break
             fi
             rm -rf "$HOME/toolchains/sdclang"
@@ -128,7 +136,7 @@ jobs:
             exit 1
           fi
 
-          # Lengkapi ld.lld & LLVM 14 binutils ke folder SDClang jika tidak disertakan dalam paket Qualcomm
+          # Fallback hanya jika mirror di atas tidak menyertakan binutils LLVM
           for tool in ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-strip llvm-readelf; do
             if [ ! -x "$CLANG_BIN/$tool" ] && [ -x "/usr/bin/${tool}-14" ]; then
               ln -sf "/usr/bin/${tool}-14" "$CLANG_BIN/$tool"
