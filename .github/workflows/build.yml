@@ -40,7 +40,8 @@ jobs:
             imagemagick libelf-dev libncurses5 libncurses5-dev libtinfo5 \
             libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool \
             squashfs-tools xsltproc zip zlib1g-dev python3 device-tree-compiler \
-            wget xz-utils gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi 2>&1 | tee -a logs/step.log
+            wget xz-utils gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            lld-14 llvm-14 2>&1 | tee -a logs/step.log
 
       - name: Setup ccache
         uses: actions/cache@v4
@@ -126,9 +127,18 @@ jobs:
             echo "Error: folder bin clang tidak ditemukan di $HOME/toolchains/sdclang" | tee -a logs/step.log
             exit 1
           fi
+
+          # Lengkapi ld.lld & LLVM 14 binutils ke folder SDClang jika tidak disertakan dalam paket Qualcomm
+          for tool in ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-strip llvm-readelf; do
+            if [ ! -x "$CLANG_BIN/$tool" ] && [ -x "/usr/bin/${tool}-14" ]; then
+              ln -sf "/usr/bin/${tool}-14" "$CLANG_BIN/$tool"
+            fi
+          done
+
           echo "SDClang bin ditemukan di: $CLANG_BIN" | tee -a logs/step.log
           echo "$CLANG_BIN" >> $GITHUB_PATH
           "$CLANG_BIN/clang" --version 2>&1 | tee -a logs/step.log
+          "$CLANG_BIN/ld.lld" --version 2>&1 | tee -a logs/step.log
 
       - name: Setup KernelSU-Next (Legacy + Manual Hook 4.14)
         run: |
@@ -448,7 +458,7 @@ jobs:
               if "Zyc SDClang" not in txt and "if [ -r $TARGET ]" in txt:
                   txt = txt.replace(
                       "if [ -r $TARGET ]",
-                      "sed -i 's/clang version/Zyc SDClang/g' .tmpcompile\n\nif [ -r $TARGET ]",
+                      "sed -i 's/clang version/Zyc SDClang/g; s/Ubuntu LLD/LLD/g' .tmpcompile\n\nif [ -r $TARGET ]",
                       1
                   )
                   mk.write_text(txt)
@@ -566,7 +576,7 @@ jobs:
             SOURCE_LOG="build.log"
           fi
 
-          grep -iE "error:|fatal error:|undefined reference|ld\.lld: error:|No rule to make target|cannot find|\*\*\* -- KernelSU|RuntimeError:" "$SOURCE_LOG" > logs/error.txt || true
+          grep -iE "error:|fatal error:|undefined reference|ld\.lld: error:|No rule to make target|cannot find|not found|\*\*\* -- KernelSU|RuntimeError:" "$SOURCE_LOG" > logs/error.txt || true
           grep -E "\*\*\* .* Error 1" "$SOURCE_LOG" > logs/error1.txt || true
           grep -E "\*\*\* .* Error 2" "$SOURCE_LOG" > logs/error2.txt || true
           grep -iE "warning:" "$SOURCE_LOG" > logs/warning.txt || true
