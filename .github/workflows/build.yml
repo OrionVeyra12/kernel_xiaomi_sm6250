@@ -443,7 +443,6 @@ jobs:
                   bridge_lines.append(f'\tif (arg2 == {macro_name}) {{ (void)arg3; return 0; }}')
               bridge_lines.append('#endif')
 
-          # Log handler: susfs_set_log (SUSFS v1.5.5) atau susfs_enable_log
           bridge_lines.append('#ifdef CMD_SUSFS_ENABLE_LOG')
           if has_susfs_sym("susfs_set_log"):
               bridge_lines.append('\tif (arg2 == CMD_SUSFS_ENABLE_LOG) { susfs_set_log((bool)arg3); return 0; }')
@@ -460,7 +459,7 @@ jobs:
               '',
           ]
           Path("drivers/kernelsu/susfs_bridge.c").write_text("\n".join(bridge_lines))
-          print("[PATCHED] drivers/kernelsu/susfs_bridge.c dibuat (susfs_set_log & seluruh simbol SUSFS terverifikasi)")
+          print("[PATCHED] drivers/kernelsu/susfs_bridge.c dibuat")
 
           # Sambungkan nezhav1_susfs_prctl ke ksu_handle_prctl di drivers/kernelsu
           for cfile in Path("drivers/kernelsu").rglob("*.c"):
@@ -481,7 +480,7 @@ jobs:
                   cfile.write_text(ctxt)
                   print(f"[PATCHED] nezhav1_susfs_prctl disambungkan ke {cfile}")
 
-          # Pastikan feature su_compat & kernel_umount tidak dimatikan ketika CONFIG_KPROBES=n
+          # Pastikan feature su_compat & kernel_umount aktif saat CONFIG_KPROBES=n
           for feat_file in [
               Path("drivers/kernelsu/feature/sucompat.c"),
               Path("drivers/kernelsu/feature/kernel_umount.c"),
@@ -493,7 +492,7 @@ jobs:
                       feat_file.write_text(ftxt_new)
                       print(f"[PATCHED] Feature handler diaktifkan untuk manual hook pada {feat_file}")
 
-          # Guard typedef __poll_t di drivers/kernelsu/infra/event_queue.h agar bebas warning redefinition
+          # Guard typedef __poll_t di drivers/kernelsu/infra/event_queue.h
           eq_hdr = Path("drivers/kernelsu/infra/event_queue.h")
           if eq_hdr.exists():
               eq_txt = eq_hdr.read_text()
@@ -519,7 +518,7 @@ jobs:
               if "susfs_bridge.o" not in kb_new:
                   kb_new += "\nkernelsu-$(CONFIG_KSU_SUSFS) += susfs_bridge.o\n"
               ksu_kbuild.write_text(kb_new)
-              print("[PATCHED] drivers/kernelsu/Kbuild diperbarui (manual hook + susfs_bridge.o)")
+              print("[PATCHED] drivers/kernelsu/Kbuild diperbarui")
 
           # 0D. Flag kompatibilitas Clang ke drivers/kernelsu/Makefile & fs/Makefile
           ksu_mk = Path("drivers/kernelsu/Makefile")
@@ -535,7 +534,7 @@ jobs:
               )
               if "NeZhaV1 Manual Hook" not in mk_txt:
                   ksu_mk.write_text(mk_txt + extra_flags)
-                  print("[PATCHED] Macro manual hook, susfs_bridge.o & flag Clang ditambahkan ke drivers/kernelsu/Makefile")
+                  print("[PATCHED] Macro manual hook & flag Clang ditambahkan ke drivers/kernelsu/Makefile")
 
           if fs_mk.exists() and "CFLAGS_susfs.o" not in fs_mk.read_text():
               fs_mk.write_text(fs_mk.read_text() + "\nCFLAGS_susfs.o += -Wno-error -Wno-unused-variable -Wno-unused-function -Wno-declaration-after-statement\n")
@@ -1030,6 +1029,14 @@ jobs:
           make -j$(nproc --all) "${MAKE_ARGS[@]}" \
             KCFLAGS="-Wno-unknown-warning-option -march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-unused-but-set-variable -Wno-unused-variable -Wno-unused-function -Wno-void-pointer-to-int-cast -Wno-typedef-redefinition -Wno-bitwise-instead-of-logical -Wno-deprecated-non-prototype -Wno-single-bit-bitfield-constant-conversion -Wno-strict-prototypes -Wno-declaration-after-statement -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion" \
             Image.gz dtbs 2>&1 | tee build.log
+
+          # Sinkronkan config_data.gz (/proc/config.gz) dengan out/.config jika kernel/Makefile memakai fragmen defconfig lama
+          if ! zcat out/kernel/config_data.gz | grep -q "CONFIG_THINLTO=y"; then
+            echo "[FIX] Menyinkronkan out/kernel/config_data.gz dengan out/.config..." | tee -a build.log
+            gzip -n -f -9 -c out/.config > out/kernel/config_data.gz
+            rm -f out/kernel/configs.o
+            make -j$(nproc --all) "${MAKE_ARGS[@]}" Image.gz 2>&1 | tee -a build.log
+          fi
 
           echo "=== VERIFIKASI PASCA-COMPILE (autoconf.h, config_data.gz & compile.h) ==="
           grep -E "CONFIG_(THINLTO|LTO_CLANG|LTO_NONE|HZ|SCHED_WALT|OVERLAY_FS|KSU_SUSFS)" out/include/generated/autoconf.h || true
