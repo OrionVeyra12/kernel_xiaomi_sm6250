@@ -41,15 +41,15 @@ jobs:
             libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool \
             squashfs-tools xsltproc zip zlib1g-dev python3 device-tree-compiler \
             wget xz-utils gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
-            lld-14 llvm-14 2>&1 | tee -a logs/step.log
+            lld-14 llvm-14 patch 2>&1 | tee -a logs/step.log
 
       - name: Setup ccache
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ env.DEVICE }}-sdclang14-walt-thinlto-${{ github.sha }}
+          key: ccache-${{ env.DEVICE }}-sdclang14-walt-thinlto-susfs-${{ github.sha }}
           restore-keys: |
-            ccache-${{ env.DEVICE }}-sdclang14-walt-thinlto-
+            ccache-${{ env.DEVICE }}-sdclang14-walt-thinlto-susfs-
 
       - name: Setup Zyc SDClang 14.1.5 Toolchain
         run: |
@@ -137,7 +137,6 @@ jobs:
             exit 1
           fi
 
-          # Lengkapi ld.lld & LLVM 14 binutils ke folder SDClang jika tidak disertakan dalam paket
           for tool in ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-strip llvm-readelf; do
             if [ ! -x "$CLANG_BIN/$tool" ] && [ -x "/usr/bin/${tool}-14" ]; then
               ln -sf "/usr/bin/${tool}-14" "$CLANG_BIN/$tool"
@@ -149,18 +148,136 @@ jobs:
           "$CLANG_BIN/clang" --version 2>&1 | tee -a logs/step.log
           "$CLANG_BIN/ld.lld" --version 2>&1 | tee -a logs/step.log
 
-      - name: Setup KernelSU-Next (Legacy + Manual Hook 4.14)
+      - name: Setup KernelSU-Next (v3.4.0-legacy) + SUSFS v1.5.5 + 6 Manual Hooks
         run: |
           mkdir -p logs
           set -o pipefail
-          rm -rf KernelSU KernelSU-Next drivers/kernelsu
+          rm -rf KernelSU KernelSU-Next drivers/kernelsu susfs4ksu
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy 2>&1 | tee -a logs/step.log
+
+          echo "=== MENGUNDUH SUSFS v1.5.5 (kernel-4.14) ===" | tee -a logs/step.log
+          git clone --depth=1 -b kernel-4.14 https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu 2>&1 | tee -a logs/step.log || \
+          git clone --depth=1 -b kernel-4.14 https://github.com/sidex15/susfs4ksu-kernel-4.14.git susfs4ksu 2>&1 | tee -a logs/step.log
+
+          if [ -d "susfs4ksu/kernel_patches" ]; then
+            cp -f susfs4ksu/kernel_patches/fs/susfs.c fs/susfs.c
+            cp -f susfs4ksu/kernel_patches/include/linux/susfs*.h include/linux/
+
+            if [ -f "susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch" ]; then
+              echo "=== MENERAPKAN 50_add_susfs_in_kernel-4.14.patch ===" | tee -a logs/step.log
+              patch -p1 --fuzz=3 --forward --no-backup-if-mismatch < susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch 2>&1 | tee -a logs/step.log || true
+            fi
+
+            KSU_DIR="drivers/kernelsu"
+            [ -d "KernelSU-Next/kernel" ] && KSU_DIR="KernelSU-Next/kernel"
+            if [ -f "susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" ]; then
+              echo "=== MENERAPKAN 10_enable_susfs_for_ksu.patch DI $KSU_DIR ===" | tee -a logs/step.log
+              (cd "$KSU_DIR" && patch -p1 --fuzz=3 --forward --no-backup-if-mismatch < "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch") 2>&1 | tee -a logs/step.log || true
+            fi
+          fi
+
+          find . -name "*.rej" -exec echo "=== REJECT FILE: {} ===" \; -exec cat {} \; 2>&1 | tee -a logs/step.log
 
           python3 - << 'EOF' 2>&1 | tee -a logs/step.log
           import re
           from pathlib import Path
 
-          # 0A. Bypass false-negative hook check di drivers/kernelsu/Kbuild saat build O=out
+          # 0A. Pastikan fs/Makefile & Kconfig mendaftarkan SUSFS v1.5.5
+          fs_mk = Path("fs/Makefile")
+          if fs_mk.exists() and "susfs.o" not in fs_mk.read_text():
+              fs_mk.write_text(fs_mk.read_text() + "\nobj-$(CONFIG_KSU_SUSFS) += susfs.o\n")
+              print("[PATCHED] susfs.o ditambahkan ke fs/Makefile")
+
+          ksu_kconfig = Path("drivers/kernelsu/Kconfig")
+          if ksu_kconfig.exists() and "config KSU_SUSFS" not in ksu_kconfig.read_text():
+              susfs_kconfig_block = """
+          menu "SUSFS v1.5.5 Support"
+          config KSU_SUSFS
+              bool "KernelSU SUSFS"
+              depends on KSU
+              default y
+
+          config KSU_SUSFS_SUS_PATH
+              bool "Enable sus_path"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_SUS_MOUNT
+              bool "Enable sus_mount"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT
+              bool "Auto add sus_ksu_default_mount"
+              depends on KSU_SUSFS_SUS_MOUNT
+              default y
+
+          config KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT
+              bool "Auto add sus_bind_mount"
+              depends on KSU_SUSFS_SUS_MOUNT
+              default y
+
+          config KSU_SUSFS_SUS_KSTAT
+              bool "Enable sus_kstat"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_SUS_OVERLAYFS
+              bool "Enable sus_overlayfs"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_TRY_UMOUNT
+              bool "Enable try_umount (Umount Modul)"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT
+              bool "Auto add try_umount for bind mount"
+              depends on KSU_SUSFS_TRY_UMOUNT
+              default y
+
+          config KSU_SUSFS_SPOOF_UNAME
+              bool "Enable spoof_uname"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_ENABLE_LOG
+              bool "Enable SUSFS logging"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+              bool "Hide KSU and SUSFS symbols"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+              bool "Spoof cmdline or bootconfig"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_OPEN_REDIRECT
+              bool "Enable open_redirect"
+              depends on KSU_SUSFS
+              default y
+
+          config KSU_SUSFS_SUS_SU
+              bool "Enable sus_su (Kompatibilitas SU)"
+              depends on KSU_SUSFS
+              default y
+          endmenu
+          """
+              kc_txt = ksu_kconfig.read_text()
+              if "endmenu" in kc_txt:
+                  idx = kc_txt.rfind("endmenu")
+                  kc_txt = kc_txt[:idx] + susfs_kconfig_block + "\n" + kc_txt[idx:]
+              else:
+                  kc_txt += susfs_kconfig_block
+              ksu_kconfig.write_text(kc_txt)
+              print("[PATCHED] Menu Kconfig SUSFS v1.5.5 ditambahkan ke drivers/kernelsu/Kconfig")
+
+          # 0B. Bypass false-negative hook check di drivers/kernelsu/Kbuild saat build O=out
           ksu_kbuild = Path("drivers/kernelsu/Kbuild")
           if ksu_kbuild.exists():
               kb_txt = ksu_kbuild.read_text()
@@ -173,7 +290,7 @@ jobs:
                   ksu_kbuild.write_text(kb_new)
                   print("[PATCHED] Pengecekan hook Kbuild disesuaikan untuk build out-of-tree (O=out)")
 
-          # 0B. Paksa aktifkan macro hook & flag kompatibilitas Clang ke drivers/kernelsu/Makefile
+          # 0C. Flag kompatibilitas Clang ke drivers/kernelsu/Makefile & fs/Makefile
           ksu_mk = Path("drivers/kernelsu/Makefile")
           if ksu_mk.exists():
               mk_txt = ksu_mk.read_text()
@@ -188,7 +305,10 @@ jobs:
                   ksu_mk.write_text(mk_txt + extra_flags)
                   print("[PATCHED] Macro manual hook & flag Clang ditambahkan ke drivers/kernelsu/Makefile")
 
-          # 0C. Fix header Linux 4.14 di seluruh drivers/kernelsu/*.c tanpa duplikasi __poll_t
+          if fs_mk.exists() and "CFLAGS_susfs.o" not in fs_mk.read_text():
+              fs_mk.write_text(fs_mk.read_text() + "\nCFLAGS_susfs.o += -Wno-error -Wno-unused-variable -Wno-unused-function -Wno-declaration-after-statement\n")
+
+          # 0D. Fix header Linux 4.14 di seluruh drivers/kernelsu/*.c & fs/susfs.c tanpa duplikasi __poll_t
           types_blob = ""
           for tf in ["include/uapi/linux/types.h", "include/linux/types.h"]:
               if Path(tf).exists():
@@ -221,13 +341,17 @@ jobs:
           ) + "\n\n"
           compat_no_poll = "\n".join(base_compat_lines + poll_macros) + "\n\n"
 
-          for cfile in Path("drivers/kernelsu").rglob("*.c"):
+          target_cfiles = list(Path("drivers/kernelsu").rglob("*.c"))
+          if Path("fs/susfs.c").exists():
+              target_cfiles.append(Path("fs/susfs.c"))
+
+          for cfile in target_cfiles:
               txt = cfile.read_text()
               if "NEZHAV1_KSU_414_COMPAT" not in txt:
                   chosen_hdr = compat_no_poll if "event_queue.h" in txt else compat_with_poll
                   cfile.write_text("/* NEZHAV1_KSU_414_COMPAT */\n" + chosen_hdr + txt)
 
-          # 0D. Backport path_umount ke fs/namespace.c (Linux 4.14) untuk KernelSU-Next
+          # 0E. Backport path_umount ke fs/namespace.c (Linux 4.14) untuk KernelSU-Next
           ns_path = Path("fs/namespace.c")
           if ns_path.exists():
               ns_txt = ns_path.read_text()
@@ -250,7 +374,6 @@ jobs:
                       "\tif (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))\n"
                       "\t\treturn -EPERM;\n\n"
                       "\tret = do_umount(mnt, flags);\n\n"
-                      "\t/* we mustn't call path_put() as that would clear mnt_expiry_mark */\n"
                       "\tdput(path->dentry);\n"
                       "\tmntput_no_expire(mnt);\n"
                       "\treturn ret;\n"
@@ -396,10 +519,35 @@ jobs:
               "#endif",
               "ksu_handle_input_handle_event"
           )
+
+          # 6. kernel/sys.c (ksu_handle_setuid untuk Umount Modul tingkat kernel)
+          sys_p = Path("kernel/sys.c")
+          if sys_p.exists():
+              sys_txt = sys_p.read_text()
+              no_c = re.sub(r'//.*?$|/\*.*?\*/', '', sys_txt, flags=re.S | re.M)
+              if "ksu_handle_setuid" not in no_c:
+                  m_setresuid = re.search(r'SYSCALL_DEFINE3\s*\(\s*setresuid\b', sys_txt)
+                  if m_setresuid:
+                      sub = sys_txt[m_setresuid.start():m_setresuid.start() + 2500]
+                      m_commit = re.search(r'\n(\s*return\s+commit_creds\s*\(\s*new\s*\)\s*;)', sub)
+                      if m_commit:
+                          old_expr = "old" if re.search(r'\bconst\s+struct\s+cred\s*\*\s*old\b', sub[:m_commit.start()]) else "(struct cred *)current_cred()"
+                          hook_call = f"\n#ifdef CONFIG_KSU\n\tksu_handle_setuid(new, {old_expr});\n#endif"
+                          pos = m_setresuid.start() + m_commit.start()
+                          sys_txt = sys_txt[:pos] + hook_call + sys_txt[pos:]
+                          lines = sys_txt.splitlines(keepends=True)
+                          ins = 0
+                          for idx, line in enumerate(lines[:180]):
+                              if re.match(r'^\s*#\s*include\s+[<"]', line):
+                                  ins = idx + 1
+                          lines.insert(ins, "\n/* NEZHAV1_SYS_EXTERN */\n#ifdef CONFIG_KSU\nextern int ksu_handle_setuid(struct cred *new, const struct cred *old);\n#endif\n")
+                          sys_p.write_text("".join(lines))
+                          print("[PATCHED-CALL] ksu_handle_setuid dipasang ke kernel/sys.c (setresuid)")
           EOF
-          echo "=== VERIFIKASI 5 MANUAL HOOK KSU ==="
-          grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|input_handle_event)\(" \
-            fs/exec.c fs/open.c fs/read_write.c fs/stat.c drivers/input/input.c
+
+          echo "=== VERIFIKASI 6 MANUAL HOOK KSU ==="
+          grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|input_handle_event|setuid)\(" \
+            fs/exec.c fs/open.c fs/read_write.c fs/stat.c drivers/input/input.c kernel/sys.c
 
       - name: Patch Adreno 618 KGSL Defaults (Post-DT)
         run: |
@@ -449,19 +597,19 @@ jobs:
               print("[SKIP] Anchor DT qcom,bus-control / qcom,idle-timeout tidak ditemukan")
           EOF
 
-      - name: Configure & Compile Kernel (Zyc SDClang 14.1.5 + WALT + ThinLTO + Touch Boost)
+      - name: Configure & Compile Kernel (Zyc SDClang 14.1.5 + WALT + ThinLTO + SUSFS + Touch Boost)
         run: |
           mkdir -p logs
           set -eo pipefail
 
-          # Hapus label -openela dari Makefile & file localversion agar nama kernel murni 4.14.357-NeZhaV1
           sed -i 's/^EXTRAVERSION[[:space:]]*=[[:space:]]*-openela.*/EXTRAVERSION =/g' Makefile
           rm -f localversion*
 
-          # Ubah label "clang version 14.1.5" menjadi "Zyc SDClang 14.1.5" di info versi kernel
           python3 - << 'EOF' 2>&1 | tee -a logs/step.log
+          import re
           from pathlib import Path
 
+          # 1. Branding Zyc SDClang 14.1.5
           mk = Path("scripts/mkcompile_h")
           if mk.exists():
               txt = mk.read_text()
@@ -473,6 +621,35 @@ jobs:
                   )
                   mk.write_text(txt)
                   print("[PATCHED] Label Zyc SDClang ditambahkan ke scripts/mkcompile_h")
+
+          # 2. Kunci default HZ_300 langsung di kernel/Kconfig.hz agar tidak pernah kembali ke HZ_100
+          khz = Path("kernel/Kconfig.hz")
+          if khz.exists():
+              hz_txt = khz.read_text()
+              hz_txt = re.sub(r'(\bdefault\s+HZ_)(?:100|250|1000)\b', r'\g<1>300', hz_txt)
+              khz.write_text(hz_txt)
+              print("[PATCHED] Default timer frequency dikunci ke HZ_300 di kernel/Kconfig.hz")
+
+          # 3. Pastikan arch/arm64/Kconfig selalu memilih ARCH_SUPPORTS_LTO_CLANG
+          arm_kc = Path("arch/arm64/Kconfig")
+          if arm_kc.exists():
+              ak_txt = arm_kc.read_text()
+              if "ARCH_SUPPORTS_LTO_CLANG" not in ak_txt:
+                  ak_txt = ak_txt.replace(
+                      "config ARM64\n",
+                      "config ARM64\n\tselect ARCH_SUPPORTS_LTO_CLANG\n",
+                      1
+                  )
+                  arm_kc.write_text(ak_txt)
+                  print("[PATCHED] select ARCH_SUPPORTS_LTO_CLANG ditambahkan ke arch/arm64/Kconfig")
+
+          # 4. Kunci default LTO_CLANG & THINLTO di init/Kconfig agar olddefconfig tidak mereset ke LTO_NONE
+          init_kc = Path("init/Kconfig")
+          if init_kc.exists():
+              ik_txt = init_kc.read_text()
+              ik_txt = ik_txt.replace("default LTO_NONE", "default LTO_CLANG")
+              init_kc.write_text(ik_txt)
+              print("[PATCHED] Default LTO dikunci ke LTO_CLANG di init/Kconfig")
           EOF
 
           if [ -f "arch/arm64/configs/miatoll_defconfig" ]; then
@@ -506,13 +683,8 @@ jobs:
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
           )
 
-          # Cek jika Makefile / arch/arm64/Makefile punya aturan otomatis yang menimpa .config saat build
-          echo "=== CEK ATURAN DEFCONFIG DI MAKEFILE ==="
-          grep -rnE "\.config:|defconfig" Makefile arch/arm64/Makefile | head -n 25 || true
-
           make "${MAKE_ARGS[@]}" "$DEFCONFIG" 2>&1 | tee -a logs/step.log
 
-          # Matikan fitur tracing/debug bawaan defconfig yang memblokir LTO_CLANG di 4.14
           ./scripts/config --file out/.config \
             --set-str CONFIG_LOCALVERSION "-${KERNEL_NAME}" \
             -d CONFIG_LOCALVERSION_AUTO \
@@ -526,6 +698,21 @@ jobs:
             -e CONFIG_KSU \
             -e CONFIG_KSU_MANUAL_HOOK \
             -d CONFIG_KPROBES \
+            -e CONFIG_KSU_SUSFS \
+            -e CONFIG_KSU_SUSFS_SUS_PATH \
+            -e CONFIG_KSU_SUSFS_SUS_MOUNT \
+            -e CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT \
+            -e CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT \
+            -e CONFIG_KSU_SUSFS_SUS_KSTAT \
+            -e CONFIG_KSU_SUSFS_SUS_OVERLAYFS \
+            -e CONFIG_KSU_SUSFS_TRY_UMOUNT \
+            -e CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT \
+            -e CONFIG_KSU_SUSFS_SPOOF_UNAME \
+            -e CONFIG_KSU_SUSFS_ENABLE_LOG \
+            -e CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+            -e CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+            -e CONFIG_KSU_SUSFS_OPEN_REDIRECT \
+            -e CONFIG_KSU_SUSFS_SUS_SU \
             -e CONFIG_OVERLAY_FS \
             -e CONFIG_SCHED_WALT \
             -e CONFIG_CPU_FREQ_GOV_SCHEDUTIL \
@@ -542,6 +729,8 @@ jobs:
             -d CONFIG_LTO_CLANG_FULL \
             -d CONFIG_LTO_GCC \
             -d CONFIG_CFI_CLANG \
+            -e CONFIG_IKCONFIG \
+            -e CONFIG_IKCONFIG_PROC \
             -e CONFIG_QCOM_KGSL \
             -e CONFIG_ADRENO_IDLER \
             -e CONFIG_DEVFREQ_GOV_MSM_ADRENO_TZ \
@@ -561,22 +750,31 @@ jobs:
             -e CONFIG_BUILD_ARM64_DT_OVERLAY
 
           make "${MAKE_ARGS[@]}" olddefconfig 2>&1 | tee -a logs/step.log
-          make "${MAKE_ARGS[@]}" silentoldconfig 2>/dev/null || make "${MAKE_ARGS[@]}" syncconfig 2>/dev/null || true
+          make "${MAKE_ARGS[@]}" syncconfig 2>/dev/null || make "${MAKE_ARGS[@]}" silentoldconfig 2>/dev/null || true
 
-          # Timpa defconfig dasar di tree sementara dengan out/.config agar aturan Makefile mana pun tidak mereset opsi
+          # Timpa defconfig target & bersihkan cache ikconfig agar tidak ada aturan Makefile yang mereset opsi
           cp -f out/.config "arch/arm64/configs/${DEFCONFIG}"
+          [ -f "arch/arm64/configs/vendor/sdmsteppe-perf_defconfig" ] && cp -f out/.config "arch/arm64/configs/vendor/sdmsteppe-perf_defconfig"
+          rm -f out/kernel/config_data.gz out/kernel/configs.o
 
           echo "=== VERIFIKASI SEBELUM COMPILE ==="
           make "${MAKE_ARGS[@]}" -s kernelrelease || true
-          grep -E "CONFIG_LOCALVERSION|CONFIG_OVERLAY_FS|CONFIG_SCHED_WALT|CONFIG_CPU_BOOST|CONFIG_HZ|CONFIG_LTO|CONFIG_THINLTO" out/.config || true
+          grep -E "CONFIG_LOCALVERSION|CONFIG_OVERLAY_FS|CONFIG_SCHED_WALT|CONFIG_HZ|CONFIG_LTO|CONFIG_THINLTO|CONFIG_KSU" out/.config || true
 
           make -j$(nproc --all) "${MAKE_ARGS[@]}" \
             KCFLAGS="-Wno-unknown-warning-option -march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-unused-but-set-variable -Wno-bitwise-instead-of-logical -Wno-deprecated-non-prototype -Wno-single-bit-bitfield-constant-conversion -Wno-strict-prototypes -Wno-declaration-after-statement -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion" \
             Image.gz dtbs 2>&1 | tee build.log
 
-          echo "=== VERIFIKASI PASCA-COMPILE (autoconf.h & compile.h) ==="
-          grep -E "CONFIG_(THINLTO|LTO_CLANG|LTO_NONE|HZ|SCHED_WALT|OVERLAY_FS)" out/include/generated/autoconf.h || true
+          echo "=== VERIFIKASI PASCA-COMPILE (autoconf.h, config_data.gz & compile.h) ==="
+          grep -E "CONFIG_(THINLTO|LTO_CLANG|LTO_NONE|HZ|SCHED_WALT|OVERLAY_FS|KSU_SUSFS)" out/include/generated/autoconf.h || true
+          zcat out/kernel/config_data.gz | grep -E "CONFIG_(THINLTO|LTO_CLANG|LTO_NONE|HZ=|SCHED_WALT|OVERLAY_FS|KSU_SUSFS)" || true
           cat out/include/generated/compile.h || true
+
+          # Gagalkan build jika biner Image.gz atau /proc/config.gz tidak memuat ThinLTO & HZ 300
+          grep -q "#define CONFIG_THINLTO 1" out/include/generated/autoconf.h
+          grep -q "#define CONFIG_HZ 300" out/include/generated/autoconf.h
+          zcat out/kernel/config_data.gz | grep -q "CONFIG_THINLTO=y"
+          zcat out/kernel/config_data.gz | grep -q "CONFIG_HZ=300"
 
       - name: Separate Error, Error1, Error2 & Warning Logs (Outer Summary)
         if: always()
@@ -707,7 +905,7 @@ jobs:
           ls -lh AnyKernel3/
 
           TIMESTAMP=$(TZ=Asia/Jakarta date +"%Y%m%d-%H%M")
-          ZIP_NAME="${KERNEL_NAME}-${DEVICE}-WALT-ThinLTO-SD14-${TIMESTAMP}.zip"
+          ZIP_NAME="${KERNEL_NAME}-${DEVICE}-WALT-ThinLTO-SUSFS-SD14-${TIMESTAMP}.zip"
           cd AnyKernel3
           zip -r9 "../${ZIP_NAME}" . -x ".git*" "README.md" "*placeholder"
           cd ..
