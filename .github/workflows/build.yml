@@ -250,6 +250,7 @@ jobs:
           #include <linux/sched/signal.h>
           #include <linux/sched/mm.h>
           #include <linux/cred.h>
+          #include <linux/uidgid.h>
           #include <linux/pid.h>
           #include <linux/uaccess.h>
           #include <linux/string.h>
@@ -312,7 +313,24 @@ jobs:
           (ROOT / "include/linux/susfs_414_compat.h").write_text(compat_414)
           print("[PATCHED] include/linux/susfs_414_compat.h dibuat")
 
-          # 4B. Sesuaikan fs/susfs.c dari 5.10 ke Linux 4.14.357
+          # 4B. Suntikkan susfs_414_compat.h ke susfs_def.h & susfs.h agar current_uid(), cred.h, uidgid.h selalu terdeklarasi
+          for hdr_name in ["include/linux/susfs_def.h", "include/linux/susfs.h"]:
+              hp = ROOT / hdr_name
+              if hp.exists():
+                  htxt = hp.read_text(errors="ignore")
+                  if "susfs_414_compat.h" not in htxt:
+                      htxt_new, n_sub = re.subn(
+                          r'(#define\s+_LINUX_SUSFS(?:_DEF)?_H[^\n]*\n)',
+                          r'\1#include <linux/susfs_414_compat.h>\n',
+                          htxt,
+                          count=1
+                      )
+                      if not n_sub:
+                          htxt_new = '#include <linux/susfs_414_compat.h>\n' + htxt
+                      hp.write_text(htxt_new)
+                      print(f"[PATCHED] susfs_414_compat.h disuntikkan ke {hdr_name}")
+
+          # 4C. Sesuaikan fs/susfs.c dari 5.10 ke Linux 4.14.357
           susfs_c = ROOT / "fs/susfs.c"
           sc_txt = susfs_c.read_text(errors="ignore")
           if "susfs_414_compat.h" not in sc_txt:
@@ -341,7 +359,7 @@ jobs:
           def has_susfs_sym(sym):
               return bool(re.search(rf'\b{re.escape(sym)}\s*\(', susfs_h_blob))
 
-          # 4C. Deteksi otomatis seluruh field struct susfs_* pada task_struct, struct mount, dan struct inode
+          # 4D. Deteksi otomatis seluruh field struct susfs_* pada task_struct dan struct mount
           susfs_struct_fields = sorted(set(re.findall(r'->(susfs_[a-zA-Z0-9_]+)\b', susfs_h_blob)))
 
           sched_h = ROOT / "include/linux/sched.h"
@@ -387,7 +405,7 @@ jobs:
                   mh_txt += "\nextern struct rw_semaphore namespace_sem;\n"
               mount_h.write_text(mh_txt)
 
-          # 4D. Ekspos namespace_sem, backport path_umount & susfs_init() di fs/namespace.c
+          # 4E. Ekspos namespace_sem, backport path_umount & susfs_init() di fs/namespace.c
           ns_path = ROOT / "fs/namespace.c"
           if ns_path.exists():
               ns_txt = ns_path.read_text()
@@ -455,12 +473,12 @@ jobs:
                   )
                   internal_h.write_text(ih_txt)
 
-          # 4E. Hook VFS, Procfs & SELinux SUSFS v2.2.0 yang terkalibrasi signature untuk Linux 4.14
+          # 4F. Hook VFS, Procfs & SELinux SUSFS v2.2.0 yang terkalibrasi signature untuk Linux 4.14
           pns = ROOT / "fs/proc_namespace.c"
           if pns.exists():
               ptxt = pns.read_text()
               if "CONFIG_KSU_SUSFS" not in ptxt:
-                  ptxt = '#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs.h>\n#include <linux/susfs_def.h>\n#endif\n' + ptxt
+                  ptxt = '#ifdef CONFIG_KSU_SUSFS\n#include <linux/cred.h>\n#include <linux/uidgid.h>\n#include <linux/susfs.h>\n#include <linux/susfs_def.h>\n#endif\n' + ptxt
                   if has_susfs_sym("susfs_is_mnt_devname_ksu"):
                       cond = "susfs_is_mnt_devname_ksu(mnt)"
                   elif has_susfs_sym("susfs_is_sus_mount"):
@@ -552,7 +570,7 @@ jobs:
                   avc_c.write_text(atxt)
                   print("[PATCHED] Hook AVC log spoofing dipasang ke security/selinux/avc.c")
 
-          # 4F. Daftarkan fs/susfs.o & menu Kconfig dinamis SUSFS v2.2.0
+          # 4G. Daftarkan fs/susfs.o & menu Kconfig dinamis SUSFS v2.2.0
           fs_mk = ROOT / "fs/Makefile"
           if fs_mk.exists():
               fs_mk.write_text(
@@ -594,7 +612,7 @@ jobs:
               ksu_kconfig.write_text(kc_txt)
               print(f"[PATCHED] Menu Kconfig SUSFS v2.2.0 ({len(susfs_configs)} opsi) ditambahkan ke drivers/kernelsu/Kconfig")
 
-          # 4G. Buat bridge C file v2.2.0 otomatis sesuai signature di include/linux/susfs.h
+          # 4H. Buat bridge C file v2.2.0 otomatis sesuai signature di include/linux/susfs.h
           ksu_blob = "\n".join(p.read_text(errors="ignore") for p in (ROOT / "drivers/kernelsu").rglob("*.[ch]"))
 
           has_is_ksu_domain = bool(re.search(r'\bbool\s+is_ksu_domain\s*\(\s*void\s*\)', ksu_blob))
@@ -1364,6 +1382,12 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
           )
+
+          for f in include/linux/susfs_def.h include/linux/susfs.h fs/proc_namespace.c; do
+            if [ -f "$f" ] && ! grep -q "linux/cred.h" "$f"; then
+              sed -i '1i #include <linux/cred.h>\n#include <linux/uidgid.h>' "$f"
+            fi
+          done
 
           make "${MAKE_ARGS[@]}" "$DEFCONFIG" 2>&1 | tee -a logs/step.log
 
