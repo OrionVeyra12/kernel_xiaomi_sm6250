@@ -166,6 +166,8 @@ jobs:
             if [ -f "susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch" ]; then
               echo "=== MENERAPKAN 50_add_susfs_in_kernel-4.14.patch ===" | tee -a logs/step.log
               patch -p1 --fuzz=3 --forward --no-backup-if-mismatch < susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch 2>&1 | tee -a logs/step.log || true
+              find . -name "*.rej" -print -exec head -n 40 {} \; 2>&1 | tee -a logs/step.log || true
+              find . -name "*.rej" -delete || true
             fi
           fi
 
@@ -268,7 +270,7 @@ jobs:
               ksu_kconfig.write_text(kc_txt)
               print("[PATCHED] Menu Kconfig SUSFS v1.5.5 ditambahkan ke drivers/kernelsu/Kconfig")
 
-          # 0B. Buat bridge C file dengan deteksi simbol aktual dari fs/susfs.c & headers
+          # 0B. Buat bridge C file lengkap yang kompatibel dengan semua command ksu_susfs & WebUI
           ksu_blob = "\n".join(p.read_text(errors="ignore") for p in Path("drivers/kernelsu").rglob("*.[ch]"))
           susfs_blob = ""
           for sp in [Path("fs/susfs.c"), *Path("include/linux").glob("susfs*.h")]:
@@ -287,6 +289,7 @@ jobs:
 
           bridge_lines = [
               '#include <linux/kernel.h>',
+              '#include <linux/string.h>',
               '#include <linux/types.h>',
               '#include <linux/cred.h>',
               '#include <linux/uidgid.h>',
@@ -387,8 +390,51 @@ jobs:
               '#endif',
               '#ifdef CMD_SUSFS_SHOW_ENABLED_FEATURES',
               '\tif (arg2 == CMD_SUSFS_SHOW_ENABLED_FEATURES) {',
-              '\t\tchar feat[512] = "CONFIG_KSU_SUSFS\\nCONFIG_KSU_SUSFS_SUS_PATH\\nCONFIG_KSU_SUSFS_SUS_MOUNT\\nCONFIG_KSU_SUSFS_SUS_KSTAT\\nCONFIG_KSU_SUSFS_TRY_UMOUNT\\nCONFIG_KSU_SUSFS_SPOOF_UNAME\\nCONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\\nCONFIG_KSU_SUSFS_OPEN_REDIRECT\\nCONFIG_KSU_SUSFS_SUS_SU\\n";',
-              '\t\tif (copy_to_user((void __user *)arg3, feat, sizeof(feat)))',
+              '\t\tchar feat[1024] = "";',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS\\n", sizeof(feat));',
+              '#ifdef CONFIG_KSU_SUSFS_SUS_PATH',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_SUS_PATH\\n", sizeof(feat));',
+              '#endif',
+              '#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_SUS_MOUNT\\n", sizeof(feat));',
+              '#endif',
+              '#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT\\n", sizeof(feat));',
+              '#endif',
+              '#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT\\n", sizeof(feat));',
+              '#endif',
+              '#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_SUS_KSTAT\\n", sizeof(feat));',
+              '#endif',
+              '#ifdef CONFIG_KSU_SUSFS_SUS_OVERLAYFS',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_SUS_OVERLAYFS\\n", sizeof(feat));',
+              '#endif',
+              '#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_TRY_UMOUNT\\n", sizeof(feat));',
+              '#endif',
+              '#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT\\n", sizeof(feat));',
+              '#endif',
+              '#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_SPOOF_UNAME\\n", sizeof(feat));',
+              '#endif',
+              '#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_ENABLE_LOG\\n", sizeof(feat));',
+              '#endif',
+              '#ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS\\n", sizeof(feat));',
+              '#endif',
+              '#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\\n", sizeof(feat));',
+              '#endif',
+              '#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_OPEN_REDIRECT\\n", sizeof(feat));',
+              '#endif',
+              '#ifdef CONFIG_KSU_SUSFS_SUS_SU',
+              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_SUS_SU\\n", sizeof(feat));',
+              '#endif',
+              '\t\tif (copy_to_user((void __user *)arg3, feat, strlen(feat) + 1))',
               '\t\t\treturn -EFAULT;',
               '\t\treturn 0;',
               '\t}',
@@ -424,6 +470,7 @@ jobs:
 
           prctl_bindings = [
               ("CMD_SUSFS_ADD_SUS_PATH", "susfs_add_sus_path", "susfs_add_sus_path((struct st_susfs_sus_path __user *)arg3);"),
+              ("CMD_SUSFS_ADD_SUS_PATH_LOOP", "susfs_add_sus_path_loop", "susfs_add_sus_path_loop((struct st_susfs_sus_path __user *)arg3);"),
               ("CMD_SUSFS_ADD_SUS_MOUNT", "susfs_add_sus_mount", "susfs_add_sus_mount((struct st_susfs_sus_mount __user *)arg3);"),
               ("CMD_SUSFS_ADD_SUS_KSTAT", "susfs_add_sus_kstat", "susfs_add_sus_kstat((struct st_susfs_sus_kstat __user *)arg3);"),
               ("CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY", "susfs_add_sus_kstat", "susfs_add_sus_kstat((struct st_susfs_sus_kstat __user *)arg3);"),
@@ -434,6 +481,8 @@ jobs:
               ("CMD_SUSFS_ADD_OPEN_REDIRECT", "susfs_add_open_redirect", "susfs_add_open_redirect((struct st_susfs_open_redirect __user *)arg3);"),
               ("CMD_SUSFS_RUN_UMOUNT_FOR_CURRENT_UID", "susfs_run_umount_for_current_uid", "susfs_run_umount_for_current_uid();"),
               ("CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING", "susfs_set_avc_log_spoofing", "susfs_set_avc_log_spoofing((bool)arg3);"),
+              ("CMD_SUSFS_SET_ANDROID_DATA_ROOT_PATH", "susfs_set_i_state_on_external_dir", "susfs_set_i_state_on_external_dir((char __user *)arg3, 0);"),
+              ("CMD_SUSFS_SET_SDCARD_ROOT_PATH", "susfs_set_i_state_on_external_dir", "susfs_set_i_state_on_external_dir((char __user *)arg3, 1);"),
           ]
           for macro_name, fn_name, call_stmt in prctl_bindings:
               bridge_lines.append(f'#ifdef {macro_name}')
@@ -461,24 +510,43 @@ jobs:
           Path("drivers/kernelsu/susfs_bridge.c").write_text("\n".join(bridge_lines))
           print("[PATCHED] drivers/kernelsu/susfs_bridge.c dibuat")
 
-          # Sambungkan nezhav1_susfs_prctl ke ksu_handle_prctl atau ksu_handle_sys_reboot
+          # Pastikan susfs_init() terpanggil saat boot jika belum ada di fs/namespace.c
+          ns_check = Path("fs/namespace.c").read_text(errors="ignore") if Path("fs/namespace.c").exists() else ""
+          if "susfs_init(" not in ns_check and has_susfs_sym("susfs_init"):
+              ksu_core = Path("drivers/kernelsu/ksu.c")
+              if ksu_core.exists():
+                  kc_body = ksu_core.read_text()
+                  if "susfs_init" not in kc_body:
+                      kc_body = re.sub(
+                          r'(int\s+__init\s+kernelsu_init\s*\(\s*void\s*\)\s*\{)',
+                          r'\1\n#ifdef CONFIG_KSU_SUSFS\n\t{\n\t\textern void susfs_init(void);\n\t\tsusfs_init();\n\t}\n#endif',
+                          kc_body,
+                          count=1
+                      )
+                      ksu_core.write_text(kc_body)
+                      print("[PATCHED] susfs_init() ditambahkan ke drivers/kernelsu/ksu.c")
+
+          # Sambungkan nezhav1_susfs_prctl ke JALUR 1: ksu_handle_sys_reboot (drivers/kernelsu/supercalls.c)
           for cfile in Path("drivers/kernelsu").rglob("*.c"):
               if cfile.name == "susfs_bridge.c":
                   continue
               ctxt = cfile.read_text(errors="ignore")
-              m_prctl = re.search(r'(int\s+ksu_handle_prctl\s*\([^)]*\)\s*\{)', ctxt)
-              if m_prctl and "nezhav1_susfs_prctl" not in ctxt:
-                  hook_prctl = (
-                      m_prctl.group(1) + "\n"
+              m_reb = re.search(r'(int\s+ksu_handle_sys_reboot\s*\(([^)]*)\)\s*\{)', ctxt)
+              if m_reb and "nezhav1_susfs_prctl" not in ctxt:
+                  params = m_reb.group(2)
+                  arg_expr = "(arg && *arg) ? (unsigned long)(*arg) : 0" if "**arg" in params else "(unsigned long)arg"
+                  hook_reb = (
+                      m_reb.group(1) + "\n"
                       "#ifdef CONFIG_KSU_SUSFS\n"
-                      "\textern int nezhav1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);\n"
-                      "\tif (option == 0xDEADBEEF && arg2 >= 0x55550)\n"
-                      "\t\treturn nezhav1_susfs_prctl(arg2, arg3, arg4, arg5);\n"
+                      "\tif (magic1 == 0xDEADBEEF && cmd >= 0x55550) {\n"
+                      "\t\textern int nezhav1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);\n"
+                      f"\t\treturn nezhav1_susfs_prctl(cmd, {arg_expr}, 0, 0);\n"
+                      "\t}\n"
                       "#endif\n"
                   )
-                  ctxt = ctxt[:m_prctl.start()] + hook_prctl + ctxt[m_prctl.end():]
+                  ctxt = ctxt[:m_reb.start()] + hook_reb + ctxt[m_reb.end():]
                   cfile.write_text(ctxt)
-                  print(f"[PATCHED] nezhav1_susfs_prctl disambungkan ke {cfile}")
+                  print(f"[PATCHED] nezhav1_susfs_prctl disambungkan ke ksu_handle_sys_reboot di {cfile}")
 
           # Pastikan feature su_compat & kernel_umount aktif saat CONFIG_KPROBES=n
           for feat_file in [
@@ -699,7 +767,7 @@ jobs:
               p.write_text("".join(lines))
               print(f"[PATCHED-TOP-EXTERN] Extern dipasang di baris {insert_idx + 1} pada {path_str}")
 
-          # 1. fs/exec.c (dipasang SETELAH return PTR_ERR(filename); agar filename dipastikan valid)
+          # 1. fs/exec.c
           inject_hook_after(
               "fs/exec.c",
               "/* NEZHAV1_EXEC_EXTERN */\n"
@@ -752,7 +820,7 @@ jobs:
               "ksu_handle_vfs_read"
           )
 
-          # 4. fs/stat.c (ksu_handle_stat + ksu_handle_newfstat_ret + ksu_handle_fstat64_ret)
+          # 4. fs/stat.c
           has_newfstat_ret = bool(re.search(r'\bksu_handle_newfstat_ret\s*\(', ksu_blob))
           has_fstat64_ret = bool(re.search(r'\bksu_handle_fstat64_ret\s*\(', ksu_blob))
           stat_externs = [
@@ -807,7 +875,7 @@ jobs:
                   print("[PATCHED-CALL] ksu_handle_fstat64_ret dipasang ke fs/stat.c (fstat64)")
           stat_p.write_text(stat_txt)
 
-          # 5. fs/devpts/inode.c (WAJIB agar PTY shell su tidak diblokir SELinux Enforcing)
+          # 5. fs/devpts/inode.c
           devpts_p = Path("fs/devpts/inode.c")
           if devpts_p.exists() and re.search(r'\bksu_handle_devpts\s*\(', ksu_blob):
               inject_hook_after(
@@ -839,19 +907,21 @@ jobs:
               "ksu_handle_input_handle_event"
           )
 
-          # 7. kernel/sys.c (ksu_handle_setresuid / ksu_handle_setuid)
+          # 7. kernel/sys.c (ksu_handle_setresuid + JALUR 2: prctl 0xDEADBEEF untuk SUSFS)
           sys_p = Path("kernel/sys.c")
           if sys_p.exists():
               sys_txt = sys_p.read_text()
               no_c = re.sub(r'//.*?$|/\*.*?\*/', '', sys_txt, flags=re.S | re.M)
               use_setresuid = bool(re.search(r'\bksu_handle_setresuid\s*\(', ksu_blob))
               target_sym = "ksu_handle_setresuid" if use_setresuid else "ksu_handle_setuid"
+              sys_externs = []
+
               if target_sym not in no_c:
                   m_setresuid = re.search(r'(SYSCALL_DEFINE3\s*\(\s*setresuid\b[^{]*\{)', sys_txt)
                   if m_setresuid:
                       if use_setresuid:
                           hook_call = "\n#ifdef CONFIG_KSU\n\tksu_handle_setresuid(ruid, euid, suid);\n#endif"
-                          extern_decl = "extern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);"
+                          sys_externs.append("extern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);")
                           pos = m_setresuid.end()
                           sys_txt = sys_txt[:pos] + hook_call + sys_txt[pos:]
                       else:
@@ -860,20 +930,34 @@ jobs:
                           assert m_commit, "return commit_creds(new) tidak ditemukan di setresuid"
                           old_expr = "old" if re.search(r'\bconst\s+struct\s+cred\s*\*\s*old\b', sub[:m_commit.start()]) else "(struct cred *)current_cred()"
                           hook_call = f"\n#ifdef CONFIG_KSU\n\tksu_handle_setuid(new, {old_expr});\n#endif"
-                          extern_decl = "extern int ksu_handle_setuid(struct cred *new, const struct cred *old);"
+                          sys_externs.append("extern int ksu_handle_setuid(struct cred *new, const struct cred *old);")
                           pos = m_setresuid.start() + m_commit.start()
                           sys_txt = sys_txt[:pos] + hook_call + sys_txt[pos:]
-
-                      lines = sys_txt.splitlines(keepends=True)
-                      ins = 0
-                      for idx, line in enumerate(lines[:180]):
-                          if re.match(r'^\s*#\s*include\s+[<"]', line):
-                              ins = idx + 1
-                      lines.insert(ins, f"\n/* NEZHAV1_SYS_EXTERN */\n#ifdef CONFIG_KSU\n{extern_decl}\n#endif\n")
-                      sys_p.write_text("".join(lines))
                       print(f"[PATCHED-CALL] {target_sym} dipasang ke kernel/sys.c (setresuid)")
 
-          # 8. kernel/reboot.c (Supercall KernelSU-Next v3.4.0: GRANT_ROOT & BECOME_MANAGER)
+              if "nezhav1_susfs_prctl" not in sys_txt:
+                  m_prctl_sec = re.search(r'(\n\s*error\s*=\s*security_task_prctl\s*\(\s*option\s*,\s*arg2\s*,\s*arg3\s*,\s*arg4\s*,\s*arg5\s*\)\s*;)', sys_txt)
+                  if m_prctl_sec:
+                      prctl_hook = (
+                          "\n#ifdef CONFIG_KSU_SUSFS\n"
+                          "\tif (option == 0xDEADBEEF && arg2 >= 0x55550)\n"
+                          "\t\treturn nezhav1_susfs_prctl(arg2, arg3, arg4, arg5);\n"
+                          "#endif"
+                      )
+                      sys_txt = sys_txt[:m_prctl_sec.start()] + prctl_hook + sys_txt[m_prctl_sec.start():]
+                      sys_externs.append("extern int nezhav1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);")
+                      print("[PATCHED-CALL] nezhav1_susfs_prctl dipasang ke SYSCALL_DEFINE5(prctl) di kernel/sys.c")
+
+              if sys_externs:
+                  lines = sys_txt.splitlines(keepends=True)
+                  ins = 0
+                  for idx, line in enumerate(lines[:180]):
+                      if re.match(r'^\s*#\s*include\s+[<"]', line):
+                          ins = idx + 1
+                  lines.insert(ins, "\n/* NEZHAV1_SYS_EXTERN */\n#ifdef CONFIG_KSU\n" + "\n".join(sys_externs) + "\n#endif\n")
+                  sys_p.write_text("".join(lines))
+
+          # 8. kernel/reboot.c
           inject_hook_before(
               "kernel/reboot.c",
               "/* NEZHAV1_REBOOT_EXTERN */\n"
@@ -890,7 +974,7 @@ jobs:
               "ksu_handle_sys_reboot"
           )
 
-          # 9. security/selinux/hooks.c (Izinkan transisi SELinux u:r:su:s0 pada /data nosuid di Android 14 Enforcing)
+          # 9. security/selinux/hooks.c
           sel_hooks = Path("security/selinux/hooks.c")
           if sel_hooks.exists():
               sh_txt = sel_hooks.read_text()
@@ -916,9 +1000,9 @@ jobs:
                   print("[PATCHED-CALL] NEZHAV1_NNP_NOSUID_BYPASS (u:r:su:s0) dipasang ke security/selinux/hooks.c")
           EOF
 
-          echo "=== VERIFIKASI SEMUA MANUAL HOOK KSU-NEXT ==="
-          grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|newfstat_ret|fstat64_ret|devpts|input_handle_event|setresuid|setuid|sys_reboot)\(|NEZHAV1_NNP_NOSUID_BYPASS" \
-            fs/exec.c fs/open.c fs/read_write.c fs/stat.c fs/devpts/inode.c drivers/input/input.c kernel/sys.c kernel/reboot.c security/selinux/hooks.c
+          echo "=== VERIFIKASI SEMUA MANUAL HOOK KSU-NEXT & SUSFS ==="
+          grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|newfstat_ret|fstat64_ret|devpts|input_handle_event|setresuid|setuid|sys_reboot)\(|NEZHAV1_NNP_NOSUID_BYPASS|nezhav1_susfs_prctl\(" \
+            fs/exec.c fs/open.c fs/read_write.c fs/stat.c fs/devpts/inode.c drivers/input/input.c drivers/kernelsu/ kernel/sys.c kernel/reboot.c security/selinux/hooks.c
 
       - name: Patch Adreno 618 KGSL Defaults (Post-DT)
         run: |
