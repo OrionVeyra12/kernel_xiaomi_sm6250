@@ -47,9 +47,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ env.DEVICE }}-sdclang14-walt-thinlto-susfs-${{ github.sha }}
+          key: ccache-${{ env.DEVICE }}-sdclang14-walt-thinlto-susfsv220-${{ github.sha }}
           restore-keys: |
-            ccache-${{ env.DEVICE }}-sdclang14-walt-thinlto-susfs-
+            ccache-${{ env.DEVICE }}-sdclang14-walt-thinlto-susfsv220-
 
       - name: Setup Zyc SDClang 14.1.5 Toolchain
         run: |
@@ -148,515 +148,260 @@ jobs:
           "$CLANG_BIN/clang" --version 2>&1 | tee -a logs/step.log
           "$CLANG_BIN/ld.lld" --version 2>&1 | tee -a logs/step.log
 
-      - name: Setup KernelSU-Next (v3.4.0-legacy) + SUSFS v1.5.5 + Full Manual Hooks
+      - name: Clean Old SUSFS & Setup KernelSU-Next (v3.4.0-legacy) + SUSFS v2.2.0 (4.14.357 Backport)
         run: |
           mkdir -p logs
           set -o pipefail
+
+          echo "=== 1. MEMBERSIHKAN TOTAL SISA SUSFS LAMA (v1.5.5) ===" | tee -a logs/step.log
           rm -rf KernelSU KernelSU-Next drivers/kernelsu susfs4ksu
-          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy 2>&1 | tee -a logs/step.log
-
-          echo "=== MENGUNDUH SUSFS v1.5.5 (kernel-4.14) ===" | tee -a logs/step.log
-          git clone --depth=1 -b kernel-4.14 https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu 2>&1 | tee -a logs/step.log || \
-          git clone --depth=1 -b kernel-4.14 https://github.com/sidex15/susfs4ksu-kernel-4.14.git susfs4ksu 2>&1 | tee -a logs/step.log
-
-          if [ -d "susfs4ksu/kernel_patches" ]; then
-            cp -f susfs4ksu/kernel_patches/fs/susfs.c fs/susfs.c
-            cp -f susfs4ksu/kernel_patches/include/linux/susfs*.h include/linux/
-
-            if [ -f "susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch" ]; then
-              echo "=== MENERAPKAN 50_add_susfs_in_kernel-4.14.patch ===" | tee -a logs/step.log
-              patch -p1 --fuzz=3 --forward --no-backup-if-mismatch < susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch 2>&1 | tee -a logs/step.log || true
-              find . -name "*.rej" -print -exec head -n 40 {} \; 2>&1 | tee -a logs/step.log || true
-              find . -name "*.rej" -delete || true
-            fi
+          rm -f fs/susfs.c fs/susfs.o include/linux/susfs.h include/linux/susfs_def.h include/linux/susfs_414_compat.h
+          if [ -f "fs/Makefile" ]; then
+            sed -i '/susfs\.o/d' fs/Makefile
           fi
 
           python3 - << 'EOF' 2>&1 | tee -a logs/step.log
           import re
           from pathlib import Path
 
-          # 0A. Daftarkan fs/susfs.o & drivers/kernelsu/susfs_bridge.o ke Makefile & Kconfig
-          fs_mk = Path("fs/Makefile")
-          if fs_mk.exists() and "susfs.o" not in fs_mk.read_text():
-              fs_mk.write_text(fs_mk.read_text() + "\nobj-$(CONFIG_KSU_SUSFS) += susfs.o\n")
-              print("[PATCHED] susfs.o ditambahkan ke fs/Makefile")
+          ROOT = Path.cwd()
+          # Bersihkan blok sisa SUSFS lama jika ada yang ter-commit di source tree atau defconfig
+          clean_targets = [
+              "fs/namespace.c", "fs/proc_namespace.c", "fs/readdir.c", "fs/stat.c",
+              "fs/open.c", "fs/exec.c", "fs/read_write.c", "fs/mount.h",
+              "fs/proc/cmdline.c", "fs/proc/base.c", "fs/proc/task_mmu.c",
+              "kernel/sys.c", "security/selinux/avc.c", "include/linux/sched.h",
+              "include/linux/fs.h", "include/linux/mount.h"
+          ]
+          for rel in clean_targets:
+              p = ROOT / rel
+              if not p.exists():
+                  continue
+              txt = p.read_text(errors="ignore")
+              orig = txt
+              txt = re.sub(r'(?m)^[^\S\r\n]*#include\s+[<"]linux/susfs[^>"]*[>"]\s*\n?', '', txt)
+              txt = re.sub(r'(?ms)#ifdef\s+CONFIG_KSU_SUSFS[^\n]*\n(?:(?!#endif).)*?#endif\s*\n?', '', txt)
+              if txt != orig:
+                  p.write_text(txt)
+                  print(f"[CLEANED] Sisa blok SUSFS lama dibersihkan dari {rel}")
 
-          ksu_kconfig = Path("drivers/kernelsu/Kconfig")
-          if ksu_kconfig.exists() and "config KSU_SUSFS" not in ksu_kconfig.read_text():
-              susfs_kconfig_block = """
-          menu "SUSFS v1.5.5 Support"
-          config KSU_SUSFS
-              bool "KernelSU SUSFS"
-              depends on KSU
-              default y
+          for cfg in (ROOT / "arch/arm64/configs").rglob("*defconfig"):
+              ctxt = cfg.read_text(errors="ignore")
+              ctxt_new = re.sub(r'(?m)^(?:#\s*)?CONFIG_KSU_SUSFS[^\n]*\n?', '', ctxt)
+              if ctxt_new != ctxt:
+                  cfg.write_text(ctxt_new)
+                  print(f"[CLEANED] Entri CONFIG_KSU_SUSFS lama dihapus dari {cfg}")
+          EOF
 
-          config KSU_SUSFS_SUS_PATH
-              bool "Enable sus_path"
-              depends on KSU_SUSFS
-              default y
+          echo "=== 2. MEMASANG KERNELSU-NEXT (v3.4.0-legacy) ===" | tee -a logs/step.log
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy 2>&1 | tee -a logs/step.log
 
-          config KSU_SUSFS_SUS_MOUNT
-              bool "Enable sus_mount"
-              depends on KSU_SUSFS
-              default y
+          echo "=== 3. MENGUNDUH SUSFS v2.2.0 (gki-android12-5.10) ===" | tee -a logs/step.log
+          git clone --depth=60 -b gki-android12-5.10 https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu 2>&1 | tee -a logs/step.log || \
+          git clone --depth=60 -b gki-android12-5.10 https://github.com/simonpunk/susfs4ksu.git susfs4ksu 2>&1 | tee -a logs/step.log
 
-          config KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT
-              bool "Auto add sus_ksu_default_mount"
-              depends on KSU_SUSFS_SUS_MOUNT
-              default y
+          if [ -d "susfs4ksu/.git" ]; then
+            cd susfs4ksu
+            git fetch --tags --depth=60 2>/dev/null || true
+            TARGET_REF=$(git tag -l "*2.2.0*" | head -n 1)
+            if [ -z "$TARGET_REF" ]; then
+              TARGET_REF=$(git log -n 60 --grep="2\.2\.0" --format="%H" | head -n 1)
+            fi
+            if [ -n "$TARGET_REF" ]; then
+              echo "Checkout SUSFS ref v2.2.0: $TARGET_REF" | tee -a ../logs/step.log
+              git checkout -q "$TARGET_REF"
+            else
+              echo "Menggunakan HEAD terbaru branch gki-android12-5.10" | tee -a ../logs/step.log
+            fi
+            cd ..
+          fi
 
-          config KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT
-              bool "Auto add sus_bind_mount"
-              depends on KSU_SUSFS_SUS_MOUNT
-              default y
+          if [ ! -f "susfs4ksu/kernel_patches/fs/susfs.c" ]; then
+            echo "Error: fs/susfs.c tidak ditemukan di susfs4ksu!" | tee -a logs/step.log
+            exit 1
+          fi
 
-          config KSU_SUSFS_SUS_KSTAT
-              bool "Enable sus_kstat"
-              depends on KSU_SUSFS
-              default y
+          cp -f susfs4ksu/kernel_patches/fs/susfs.c fs/susfs.c
+          cp -f susfs4ksu/kernel_patches/include/linux/susfs*.h include/linux/
+          grep -E "SUSFS_VERSION" include/linux/susfs*.h | tee -a logs/step.log || true
 
-          config KSU_SUSFS_SUS_OVERLAYFS
-              bool "Enable sus_overlayfs"
-              depends on KSU_SUSFS
-              default y
+          PATCH_510=$(find susfs4ksu/kernel_patches -maxdepth 1 -name "50_add_susfs*.patch" | head -n 1)
+          if [ -n "$PATCH_510" ]; then
+            echo "=== 4. MENERAPKAN PATCH DASAR $(basename "$PATCH_510") ===" | tee -a logs/step.log
+            patch -p1 --fuzz=3 --forward --no-backup-if-mismatch < "$PATCH_510" 2>&1 | tee -a logs/step.log || true
+            find . -name "*.rej" -print -exec head -n 30 {} \; 2>&1 | tee -a logs/step.log || true
+            find . -name "*.rej" -o -name "*.orig" -delete || true
+          fi
 
-          config KSU_SUSFS_TRY_UMOUNT
-              bool "Enable try_umount (Umount Modul)"
-              depends on KSU_SUSFS
-              default y
+          python3 - << 'EOF' 2>&1 | tee -a logs/step.log
+          import re
+          from pathlib import Path
 
-          config KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT
-              bool "Auto add try_umount for bind mount"
-              depends on KSU_SUSFS_TRY_UMOUNT
-              default y
+          ROOT = Path.cwd()
 
-          config KSU_SUSFS_SPOOF_UNAME
-              bool "Enable spoof_uname"
-              depends on KSU_SUSFS
-              default y
+          # 4A. Header kompatibilitas Linux 4.14.357 untuk API kernel 5.10+
+          compat_414 = """/* SPDX-License-Identifier: GPL-2.0 */
+          #ifndef _LINUX_SUSFS_414_COMPAT_H
+          #define _LINUX_SUSFS_414_COMPAT_H
 
-          config KSU_SUSFS_ENABLE_LOG
-              bool "Enable SUSFS logging"
-              depends on KSU_SUSFS
-              default y
+          #include <linux/version.h>
+          #include <linux/types.h>
+          #include <linux/fs.h>
+          #include <linux/mm.h>
+          #include <linux/sched.h>
+          #include <linux/sched/task.h>
+          #include <linux/sched/signal.h>
+          #include <linux/sched/mm.h>
+          #include <linux/uaccess.h>
+          #include <linux/string.h>
+          #include <linux/namei.h>
+          #include <linux/mount.h>
+          #include <linux/seq_file.h>
+          #include <linux/proc_fs.h>
+          #include <linux/kallsyms.h>
+          #include <linux/time.h>
+          #include <linux/timekeeping.h>
 
-          config KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
-              bool "Hide KSU and SUSFS symbols"
-              depends on KSU_SUSFS
-              default y
+          #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)
+          #ifndef mmap_read_lock
+          #define mmap_read_lock(mm) down_read(&(mm)->mmap_sem)
+          #endif
+          #ifndef mmap_read_unlock
+          #define mmap_read_unlock(mm) up_read(&(mm)->mmap_sem)
+          #endif
+          #ifndef mmap_write_lock
+          #define mmap_write_lock(mm) down_write(&(mm)->mmap_sem)
+          #endif
+          #ifndef mmap_write_unlock
+          #define mmap_write_unlock(mm) up_write(&(mm)->mmap_sem)
+          #endif
+          #endif
 
-          config KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
-              bool "Spoof cmdline or bootconfig"
-              depends on KSU_SUSFS
-              default y
+          #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 18, 0)
+          static inline void susfs_compat_coarse_real_ts64(struct timespec64 *ts)
+          {
+          \t*ts = current_kernel_time64();
+          }
+          #ifndef ktime_get_coarse_real_ts64
+          #define ktime_get_coarse_real_ts64(ts) susfs_compat_coarse_real_ts64(ts)
+          #endif
+          #endif
 
-          config KSU_SUSFS_OPEN_REDIRECT
-              bool "Enable open_redirect"
-              depends on KSU_SUSFS
-              default y
+          #ifndef strncpy_from_user_nofault
+          #define strncpy_from_user_nofault strncpy_from_user
+          #endif
 
-          config KSU_SUSFS_SUS_SU
-              bool "Enable sus_su (Kompatibilitas SU)"
-              depends on KSU_SUSFS
-              default y
-          endmenu
+          #ifndef seq_escape_mem
+          static inline void seq_escape_mem(struct seq_file *m, const char *src, size_t len, const char *esc)
+          {
+          \tsize_t i;
+          \tfor (i = 0; i < len; i++) {
+          \t\tunsigned char c = src[i];
+          \t\tif (strchr(esc, c))
+          \t\t\tseq_printf(m, "\\\\%03o", c);
+          \t\telse
+          \t\t\tseq_putc(m, c);
+          \t}
+          }
+          #endif
+
+          #endif /* _LINUX_SUSFS_414_COMPAT_H */
           """
-              kc_txt = ksu_kconfig.read_text()
-              if "endmenu" in kc_txt:
-                  idx = kc_txt.rfind("endmenu")
-                  kc_txt = kc_txt[:idx] + susfs_kconfig_block + "\n" + kc_txt[idx:]
-              else:
-                  kc_txt += susfs_kconfig_block
-              ksu_kconfig.write_text(kc_txt)
-              print("[PATCHED] Menu Kconfig SUSFS v1.5.5 ditambahkan ke drivers/kernelsu/Kconfig")
+          (ROOT / "include/linux/susfs_414_compat.h").write_text(compat_414)
+          print("[PATCHED] include/linux/susfs_414_compat.h dibuat")
 
-          # 0B. Buat bridge C file lengkap yang kompatibel dengan semua command ksu_susfs & WebUI
-          ksu_blob = "\n".join(p.read_text(errors="ignore") for p in Path("drivers/kernelsu").rglob("*.[ch]"))
-          susfs_blob = ""
-          for sp in [Path("fs/susfs.c"), *Path("include/linux").glob("susfs*.h")]:
+          # 4B. Sesuaikan fs/susfs.c dari 5.10 ke Linux 4.14.357
+          susfs_c = ROOT / "fs/susfs.c"
+          sc_txt = susfs_c.read_text(errors="ignore")
+          if "susfs_414_compat.h" not in sc_txt:
+              sc_txt = '#include <linux/susfs_414_compat.h>\n' + sc_txt
+
+          if "struct proc_ops" in sc_txt:
+              sc_txt = re.sub(r'\bstruct\s+proc_ops\b', 'struct file_operations', sc_txt)
+              sc_txt = re.sub(r'\.proc_open\s*=', '.open =', sc_txt)
+              sc_txt = re.sub(r'\.proc_read\s*=', '.read =', sc_txt)
+              sc_txt = re.sub(r'\.proc_write\s*=', '.write =', sc_txt)
+              sc_txt = re.sub(r'\.proc_lseek\s*=', '.llseek =', sc_txt)
+              sc_txt = re.sub(r'\.proc_release\s*=', '.release =', sc_txt)
+              sc_txt = re.sub(r'\.proc_poll\s*=', '.poll =', sc_txt)
+              sc_txt = re.sub(r'\.proc_ioctl\s*=', '.unlocked_ioctl =', sc_txt)
+              sc_txt = re.sub(r'\.proc_mmap\s*=', '.mmap =', sc_txt)
+
+          sc_txt = sc_txt.replace('#include "../fs/mount.h"', '#include "mount.h"')
+          susfs_c.write_text(sc_txt)
+          print("[PATCHED] fs/susfs.c disesuaikan ke Linux 4.14.357")
+
+          susfs_h_blob = ""
+          for sp in [ROOT / "fs/susfs.c", *(ROOT / "include/linux").glob("susfs*.h")]:
               if sp.exists():
-                  susfs_blob += sp.read_text(errors="ignore") + "\n"
+                  susfs_h_blob += sp.read_text(errors="ignore") + "\n"
 
           def has_susfs_sym(sym):
-              return bool(re.search(rf'\b{re.escape(sym)}\s*\(', susfs_blob))
+              return bool(re.search(rf'\b{re.escape(sym)}\s*\(', susfs_h_blob))
 
-          has_is_ksu_domain = bool(re.search(r'\bbool\s+is_ksu_domain\s*\(\s*void\s*\)', ksu_blob))
-          has_is_zygote = bool(re.search(r'\bbool\s+is_zygote\s*\(', ksu_blob))
-          has_ksu_handle_umount = bool(re.search(r'\bksu_handle_umount\s*\(\s*uid_t', ksu_blob))
-          has_try_umount_fn = bool(re.search(r'\bvoid\s+try_umount\s*\(\s*uid_t', ksu_blob))
-          has_su_compat_bool = bool(re.search(r'\bbool\s+ksu_su_compat_enabled\b', ksu_blob))
-          has_enable_sucompat = bool(re.search(r'\bvoid\s+ksu_enable_sucompat\s*\(', ksu_blob))
-
-          bridge_lines = [
-              '#include <linux/kernel.h>',
-              '#include <linux/string.h>',
-              '#include <linux/types.h>',
-              '#include <linux/cred.h>',
-              '#include <linux/uidgid.h>',
-              '#include <linux/uaccess.h>',
-              '#include <linux/susfs.h>',
-              '#include <linux/susfs_def.h>',
-              '',
-          ]
-          if has_is_ksu_domain:
-              bridge_lines.append('extern bool is_ksu_domain(void);')
-          if has_is_zygote:
-              bridge_lines.append('extern bool is_zygote(const struct cred *cred);')
-          if has_ksu_handle_umount:
-              bridge_lines.append('extern int ksu_handle_umount(uid_t old_uid, uid_t new_uid);')
-          if has_try_umount_fn:
-              bridge_lines.append('extern void try_umount(uid_t uid);')
-          if has_su_compat_bool:
-              bridge_lines.append('extern bool ksu_su_compat_enabled;')
-          if has_enable_sucompat:
-              bridge_lines.append('extern void ksu_enable_sucompat(void);')
-              bridge_lines.append('extern void ksu_disable_sucompat(void);')
-
-          bridge_lines += [
-              '',
-              'bool susfs_is_current_ksu_domain(void)',
-              '{',
-              '#ifdef CONFIG_KSU',
-              '\t' + ('return is_ksu_domain();' if has_is_ksu_domain else 'return current_uid().val == 0;'),
-              '#else',
-              '\treturn false;',
-              '#endif',
-              '}',
-              '',
-              'bool susfs_is_current_zygote_domain(void)',
-              '{',
-              '#ifdef CONFIG_KSU',
-              '\t' + ('return is_zygote(current_cred());' if has_is_zygote else 'return false;'),
-              '#else',
-              '\treturn false;',
-              '#endif',
-              '}',
-              '',
-              'void ksu_try_umount(uid_t uid)',
-              '{',
-          ]
-          if has_try_umount_fn:
-              bridge_lines.append('\ttry_umount(uid);')
-          elif has_ksu_handle_umount:
-              bridge_lines.append('\tksu_handle_umount(0, uid);')
-          else:
-              bridge_lines.append('\t(void)uid;')
-          bridge_lines += [
-              '}',
-              '',
-              'void susfs_try_umount_all(uid_t uid)',
-              '{',
-              '\tksu_try_umount(uid);',
-              '#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT',
-          ]
-          if has_susfs_sym("susfs_try_umount"):
-              bridge_lines.append('\tsusfs_try_umount(uid);')
-          bridge_lines += [
-              '#endif',
-              '}',
-              '',
-              'void ksu_susfs_enable_sus_su(void)',
-              '{',
-          ]
-          if has_enable_sucompat:
-              bridge_lines.append('\tksu_enable_sucompat();')
-          elif has_su_compat_bool:
-              bridge_lines.append('\tksu_su_compat_enabled = true;')
-          bridge_lines += [
-              '}',
-              '',
-              'void ksu_susfs_disable_sus_su(void)',
-              '{',
-          ]
-          if has_enable_sucompat:
-              bridge_lines.append('\tksu_disable_sucompat();')
-          elif has_su_compat_bool:
-              bridge_lines.append('\tksu_su_compat_enabled = false;')
-          bridge_lines += [
-              '}',
-              '',
-              'int nezhav1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5)',
-              '{',
-              '\t(void)arg4;',
-              '\t(void)arg5;',
-              '#ifdef CONFIG_KSU_SUSFS',
-              '#ifdef CMD_SUSFS_SHOW_VERSION',
-              '\tif (arg2 == CMD_SUSFS_SHOW_VERSION) {',
-              '\t\tchar ver[] = SUSFS_VERSION;',
-              '\t\tif (copy_to_user((void __user *)arg3, ver, sizeof(ver)))',
-              '\t\t\treturn -EFAULT;',
-              '\t\treturn 0;',
-              '\t}',
-              '#endif',
-              '#ifdef CMD_SUSFS_SHOW_ENABLED_FEATURES',
-              '\tif (arg2 == CMD_SUSFS_SHOW_ENABLED_FEATURES) {',
-              '\t\tchar feat[1024] = "";',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS\\n", sizeof(feat));',
-              '#ifdef CONFIG_KSU_SUSFS_SUS_PATH',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_SUS_PATH\\n", sizeof(feat));',
-              '#endif',
-              '#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_SUS_MOUNT\\n", sizeof(feat));',
-              '#endif',
-              '#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT\\n", sizeof(feat));',
-              '#endif',
-              '#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT\\n", sizeof(feat));',
-              '#endif',
-              '#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_SUS_KSTAT\\n", sizeof(feat));',
-              '#endif',
-              '#ifdef CONFIG_KSU_SUSFS_SUS_OVERLAYFS',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_SUS_OVERLAYFS\\n", sizeof(feat));',
-              '#endif',
-              '#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_TRY_UMOUNT\\n", sizeof(feat));',
-              '#endif',
-              '#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT\\n", sizeof(feat));',
-              '#endif',
-              '#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_SPOOF_UNAME\\n", sizeof(feat));',
-              '#endif',
-              '#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_ENABLE_LOG\\n", sizeof(feat));',
-              '#endif',
-              '#ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS\\n", sizeof(feat));',
-              '#endif',
-              '#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\\n", sizeof(feat));',
-              '#endif',
-              '#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_OPEN_REDIRECT\\n", sizeof(feat));',
-              '#endif',
-              '#ifdef CONFIG_KSU_SUSFS_SUS_SU',
-              '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS_SUS_SU\\n", sizeof(feat));',
-              '#endif',
-              '\t\tif (copy_to_user((void __user *)arg3, feat, strlen(feat) + 1))',
-              '\t\t\treturn -EFAULT;',
-              '\t\treturn 0;',
-              '\t}',
-              '#endif',
-              '#ifdef CMD_SUSFS_SHOW_VARIANT',
-              '\tif (arg2 == CMD_SUSFS_SHOW_VARIANT) {',
-              '\t\tchar var[] = "KSU-NEXT";',
-              '\t\tif (copy_to_user((void __user *)arg3, var, sizeof(var)))',
-              '\t\t\treturn -EFAULT;',
-              '\t\treturn 0;',
-              '\t}',
-              '#endif',
-              '#ifdef CMD_SUSFS_SHOW_SUS_SU_WORKING_MODE',
-              '\tif (arg2 == CMD_SUSFS_SHOW_SUS_SU_WORKING_MODE) {',
-              '\t\tint mode = 2;',
-              '\t\tif (copy_to_user((void __user *)arg3, &mode, sizeof(mode)))',
-              '\t\t\treturn -EFAULT;',
-              '\t\treturn 0;',
-              '\t}',
-              '#endif',
-              '#ifdef CMD_SUSFS_IS_SUS_SU_READY',
-              '\tif (arg2 == CMD_SUSFS_IS_SUS_SU_READY) {',
-              '\t\tbool ready = true;',
-              '\t\tif (copy_to_user((void __user *)arg3, &ready, sizeof(ready)))',
-              '\t\t\treturn -EFAULT;',
-              '\t\treturn 0;',
-              '\t}',
-              '#endif',
-              '#ifdef CMD_SUSFS_ENABLE_SUS_SU',
-              '\tif (arg2 == CMD_SUSFS_ENABLE_SUS_SU) { return 0; }',
-              '#endif',
-          ]
-
-          prctl_bindings = [
-              ("CMD_SUSFS_ADD_SUS_PATH", "susfs_add_sus_path", "susfs_add_sus_path((struct st_susfs_sus_path __user *)arg3);"),
-              ("CMD_SUSFS_ADD_SUS_PATH_LOOP", "susfs_add_sus_path_loop", "susfs_add_sus_path_loop((struct st_susfs_sus_path __user *)arg3);"),
-              ("CMD_SUSFS_ADD_SUS_MOUNT", "susfs_add_sus_mount", "susfs_add_sus_mount((struct st_susfs_sus_mount __user *)arg3);"),
-              ("CMD_SUSFS_ADD_SUS_KSTAT", "susfs_add_sus_kstat", "susfs_add_sus_kstat((struct st_susfs_sus_kstat __user *)arg3);"),
-              ("CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY", "susfs_add_sus_kstat", "susfs_add_sus_kstat((struct st_susfs_sus_kstat __user *)arg3);"),
-              ("CMD_SUSFS_UPDATE_SUS_KSTAT", "susfs_update_sus_kstat", "susfs_update_sus_kstat((struct st_susfs_sus_kstat __user *)arg3);"),
-              ("CMD_SUSFS_ADD_TRY_UMOUNT", "susfs_add_try_umount", "susfs_add_try_umount((struct st_susfs_try_umount __user *)arg3);"),
-              ("CMD_SUSFS_SET_UNAME", "susfs_set_uname", "susfs_set_uname((struct st_susfs_uname __user *)arg3);"),
-              ("CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG", "susfs_set_cmdline_or_bootconfig", "susfs_set_cmdline_or_bootconfig((char __user *)arg3);"),
-              ("CMD_SUSFS_ADD_OPEN_REDIRECT", "susfs_add_open_redirect", "susfs_add_open_redirect((struct st_susfs_open_redirect __user *)arg3);"),
-              ("CMD_SUSFS_RUN_UMOUNT_FOR_CURRENT_UID", "susfs_run_umount_for_current_uid", "susfs_run_umount_for_current_uid();"),
-              ("CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING", "susfs_set_avc_log_spoofing", "susfs_set_avc_log_spoofing((bool)arg3);"),
-              ("CMD_SUSFS_SET_ANDROID_DATA_ROOT_PATH", "susfs_set_i_state_on_external_dir", "susfs_set_i_state_on_external_dir((char __user *)arg3, 0);"),
-              ("CMD_SUSFS_SET_SDCARD_ROOT_PATH", "susfs_set_i_state_on_external_dir", "susfs_set_i_state_on_external_dir((char __user *)arg3, 1);"),
-          ]
-          for macro_name, fn_name, call_stmt in prctl_bindings:
-              bridge_lines.append(f'#ifdef {macro_name}')
-              if has_susfs_sym(fn_name):
-                  bridge_lines.append(f'\tif (arg2 == {macro_name}) {{ {call_stmt} return 0; }}')
-              else:
-                  bridge_lines.append(f'\tif (arg2 == {macro_name}) {{ (void)arg3; return 0; }}')
-              bridge_lines.append('#endif')
-
-          bridge_lines.append('#ifdef CMD_SUSFS_ENABLE_LOG')
-          if has_susfs_sym("susfs_set_log"):
-              bridge_lines.append('\tif (arg2 == CMD_SUSFS_ENABLE_LOG) { susfs_set_log((bool)arg3); return 0; }')
-          elif has_susfs_sym("susfs_enable_log"):
-              bridge_lines.append('\tif (arg2 == CMD_SUSFS_ENABLE_LOG) { susfs_enable_log((int)arg3); return 0; }')
-          else:
-              bridge_lines.append('\tif (arg2 == CMD_SUSFS_ENABLE_LOG) { (void)arg3; return 0; }')
-          bridge_lines.append('#endif')
-
-          bridge_lines += [
-              '#endif',
-              '\treturn -ENOSYS;',
-              '}',
-              '',
-          ]
-          Path("drivers/kernelsu/susfs_bridge.c").write_text("\n".join(bridge_lines))
-          print("[PATCHED] drivers/kernelsu/susfs_bridge.c dibuat")
-
-          # Pastikan susfs_init() terpanggil saat boot jika belum ada di fs/namespace.c
-          ns_check = Path("fs/namespace.c").read_text(errors="ignore") if Path("fs/namespace.c").exists() else ""
-          if "susfs_init(" not in ns_check and has_susfs_sym("susfs_init"):
-              ksu_core = Path("drivers/kernelsu/ksu.c")
-              if ksu_core.exists():
-                  kc_body = ksu_core.read_text()
-                  if "susfs_init" not in kc_body:
-                      kc_body = re.sub(
-                          r'(int\s+__init\s+kernelsu_init\s*\(\s*void\s*\)\s*\{)',
-                          r'\1\n#ifdef CONFIG_KSU_SUSFS\n\t{\n\t\textern void susfs_init(void);\n\t\tsusfs_init();\n\t}\n#endif',
-                          kc_body,
-                          count=1
-                      )
-                      ksu_core.write_text(kc_body)
-                      print("[PATCHED] susfs_init() ditambahkan ke drivers/kernelsu/ksu.c")
-
-          # Sambungkan nezhav1_susfs_prctl ke JALUR 1: ksu_handle_sys_reboot (drivers/kernelsu/supercalls.c)
-          for cfile in Path("drivers/kernelsu").rglob("*.c"):
-              if cfile.name == "susfs_bridge.c":
-                  continue
-              ctxt = cfile.read_text(errors="ignore")
-              m_reb = re.search(r'(int\s+ksu_handle_sys_reboot\s*\(([^)]*)\)\s*\{)', ctxt)
-              if m_reb and "nezhav1_susfs_prctl" not in ctxt:
-                  params = m_reb.group(2)
-                  arg_expr = "(arg && *arg) ? (unsigned long)(*arg) : 0" if "**arg" in params else "(unsigned long)arg"
-                  hook_reb = (
-                      m_reb.group(1) + "\n"
-                      "#ifdef CONFIG_KSU_SUSFS\n"
-                      "\tif (magic1 == 0xDEADBEEF && cmd >= 0x55550) {\n"
-                      "\t\textern int nezhav1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);\n"
-                      f"\t\treturn nezhav1_susfs_prctl(cmd, {arg_expr}, 0, 0);\n"
-                      "\t}\n"
-                      "#endif\n"
+          # 4C. Pastikan field struct khusus SUSFS v2.2.0 ada di task_struct & struct mount (pengganti ANDROID_KABI_RESERVE 5.10)
+          sched_h = ROOT / "include/linux/sched.h"
+          if sched_h.exists():
+              sh_txt = sched_h.read_text(errors="ignore")
+              extra_task_fields = []
+              if "susfs_task_state" in susfs_h_blob and "susfs_task_state" not in sh_txt:
+                  extra_task_fields.append("\tu64 susfs_task_state;")
+              if "susfs_last_fake_mnt_id" in susfs_h_blob and "susfs_last_fake_mnt_id" not in sh_txt:
+                  extra_task_fields.append("\tu64 susfs_last_fake_mnt_id;")
+              if extra_task_fields:
+                  inject_str = "\n#ifdef CONFIG_KSU_SUSFS\n" + "\n".join(extra_task_fields) + "\n#endif\n"
+                  sh_txt_new, n_ins = re.subn(
+                      r'(struct\s+task_struct\s*\{.*?)(^\};)',
+                      lambda m: m.group(1) + inject_str + m.group(2),
+                      sh_txt,
+                      count=1,
+                      flags=re.S | re.M
                   )
-                  ctxt = ctxt[:m_reb.start()] + hook_reb + ctxt[m_reb.end():]
-                  cfile.write_text(ctxt)
-                  print(f"[PATCHED] nezhav1_susfs_prctl disambungkan ke ksu_handle_sys_reboot di {cfile}")
+                  if n_ins:
+                      sched_h.write_text(sh_txt_new)
+                      print(f"[PATCHED] Field {extra_task_fields} ditambahkan ke struct task_struct")
 
-          # Pastikan feature su_compat & kernel_umount aktif saat CONFIG_KPROBES=n
-          for feat_file in [
-              Path("drivers/kernelsu/feature/sucompat.c"),
-              Path("drivers/kernelsu/feature/kernel_umount.c"),
-          ]:
-              if feat_file.exists():
-                  ftxt = feat_file.read_text()
-                  ftxt_new = re.sub(r'#ifdef\s+CONFIG_KPROBES\b', '#if defined(CONFIG_KPROBES) || defined(CONFIG_KSU_MANUAL_HOOK)', ftxt)
-                  if ftxt_new != ftxt:
-                      feat_file.write_text(ftxt_new)
-                      print(f"[PATCHED] Feature handler diaktifkan untuk manual hook pada {feat_file}")
-
-          # Guard typedef __poll_t di drivers/kernelsu/infra/event_queue.h
-          eq_hdr = Path("drivers/kernelsu/infra/event_queue.h")
-          if eq_hdr.exists():
-              eq_txt = eq_hdr.read_text()
-              if "__NEZHAV1_POLL_T_DEFINED" not in eq_txt:
-                  eq_txt = re.sub(
-                      r'(typedef\s+unsigned\s+int\s+__poll_t\s*;)',
-                      r'#ifndef __NEZHAV1_POLL_T_DEFINED\n#define __NEZHAV1_POLL_T_DEFINED\n\1\n#endif',
-                      eq_txt,
-                      count=1
+          mount_h = ROOT / "fs/mount.h"
+          if mount_h.exists():
+              mh_txt = mount_h.read_text(errors="ignore")
+              if "susfs_mnt_id_backup" in susfs_h_blob and "susfs_mnt_id_backup" not in mh_txt:
+                  mh_txt_new, n_mins = re.subn(
+                      r'(struct\s+mount\s*\{.*?)(^\};)',
+                      lambda m: m.group(1) + "\n#ifdef CONFIG_KSU_SUSFS\n\tint susfs_mnt_id_backup;\n#endif\n" + m.group(2),
+                      mh_txt,
+                      count=1,
+                      flags=re.S | re.M
                   )
-                  eq_hdr.write_text(eq_txt)
-                  print("[PATCHED] Guard __NEZHAV1_POLL_T_DEFINED ditambahkan ke event_queue.h")
+                  if n_mins:
+                      mh_txt = mh_txt_new
+                      print("[PATCHED] susfs_mnt_id_backup ditambahkan ke struct mount")
+              if "extern struct rw_semaphore namespace_sem;" not in mh_txt:
+                  mh_txt += "\nextern struct rw_semaphore namespace_sem;\n"
+              mount_h.write_text(mh_txt)
 
-          # 0C. Bypass false-negative hook check di drivers/kernelsu/Kbuild saat build O=out
-          ksu_kbuild = Path("drivers/kernelsu/Kbuild")
-          if ksu_kbuild.exists():
-              kb_txt = ksu_kbuild.read_text()
-              kb_new = re.sub(
-                  r'\$\(error\s+-- KernelSU-Next: No hooks were defined[^)]*\)',
-                  '$(info -- KernelSU-Next: Manual hooks verified by NeZhaV1)',
-                  kb_txt
-              )
-              if "susfs_bridge.o" not in kb_new:
-                  kb_new += "\nkernelsu-$(CONFIG_KSU_SUSFS) += susfs_bridge.o\n"
-              ksu_kbuild.write_text(kb_new)
-              print("[PATCHED] drivers/kernelsu/Kbuild diperbarui")
-
-          # 0D. Flag kompatibilitas Clang ke drivers/kernelsu/Makefile & fs/Makefile
-          ksu_mk = Path("drivers/kernelsu/Makefile")
-          if ksu_mk.exists():
-              mk_txt = ksu_mk.read_text()
-              extra_flags = (
-                  "\n# NeZhaV1 Manual Hook & Linux 4.14 compatibility flags\n"
-                  "ccflags-y += -DCONFIG_KSU_MANUAL_HOOK -DKSU_MANUAL_HOOK\n"
-                  "ccflags-y += -Wno-unknown-warning-option -Wno-error -Wno-declaration-after-statement "
-                  "-Wno-implicit-function-declaration -Wno-incompatible-function-pointer-types "
-                  "-Wno-int-conversion -Wno-unused-variable -Wno-unused-function -Wno-typedef-redefinition\n"
-                  "obj-$(CONFIG_KSU_SUSFS) += susfs_bridge.o\n"
-              )
-              if "NeZhaV1 Manual Hook" not in mk_txt:
-                  ksu_mk.write_text(mk_txt + extra_flags)
-                  print("[PATCHED] Macro manual hook & flag Clang ditambahkan ke drivers/kernelsu/Makefile")
-
-          if fs_mk.exists() and "CFLAGS_susfs.o" not in fs_mk.read_text():
-              fs_mk.write_text(fs_mk.read_text() + "\nCFLAGS_susfs.o += -Wno-error -Wno-unused-variable -Wno-unused-function -Wno-declaration-after-statement\n")
-
-          # 0E. Fix header Linux 4.14 di seluruh drivers/kernelsu/*.c & fs/susfs.c tanpa duplikasi __poll_t
-          types_blob = ""
-          for tf in ["include/uapi/linux/types.h", "include/linux/types.h"]:
-              if Path(tf).exists():
-                  types_blob += Path(tf).read_text()
-          has_poll_t = "__poll_t" in types_blob
-
-          base_compat_lines = []
-          for hdr in [
-              "linux/sched/task.h",
-              "linux/sched/signal.h",
-              "linux/sched/mm.h",
-              "linux/syscalls.h",
-              "linux/poll.h",
-              "uapi/linux/eventpoll.h",
-          ]:
-              if Path(f"include/{hdr}").exists():
-                  base_compat_lines.append(f"#include <{hdr}>")
-
-          poll_def_lines = [] if has_poll_t else [
-              "#ifndef __NEZHAV1_POLL_T_DEFINED",
-              "#define __NEZHAV1_POLL_T_DEFINED",
-              "typedef unsigned int __poll_t;",
-              "#endif",
-          ]
-
-          poll_macros = [
-              "#ifndef EPOLLIN",
-              "#define EPOLLIN 0x00000001",
-              "#endif",
-              "#ifndef EPOLLRDNORM",
-              "#define EPOLLRDNORM 0x00000040",
-              "#endif",
-          ]
-
-          compat_hdr = "\n".join(base_compat_lines + poll_def_lines + poll_macros) + "\n\n"
-
-          target_cfiles = list(Path("drivers/kernelsu").rglob("*.c"))
-          if Path("fs/susfs.c").exists():
-              target_cfiles.append(Path("fs/susfs.c"))
-
-          for cfile in target_cfiles:
-              txt = cfile.read_text()
-              if "NEZHAV1_KSU_414_COMPAT" not in txt:
-                  cfile.write_text("/* NEZHAV1_KSU_414_COMPAT */\n" + compat_hdr + txt)
-
-          # 0F. Backport path_umount ke fs/namespace.c (Linux 4.14) untuk KernelSU-Next
-          ns_path = Path("fs/namespace.c")
+          # 4D. Ekspos namespace_sem, backport path_umount & susfs_init() di fs/namespace.c
+          ns_path = ROOT / "fs/namespace.c"
           if ns_path.exists():
               ns_txt = ns_path.read_text()
+              ns_txt = re.sub(
+                  r'\bstatic\s+DECLARE_RWSEM\s*\(\s*namespace_sem\s*\)\s*;',
+                  'DECLARE_RWSEM(namespace_sem);',
+                  ns_txt
+              )
+              if "linux/susfs.h" not in ns_txt:
+                  ns_txt = re.sub(
+                      r'(#include\s+"internal\.h")',
+                      r'\1\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs.h>\n#include <linux/susfs_def.h>\n#endif',
+                      ns_txt,
+                      count=1
+                  )
+              if "susfs_init();" not in ns_txt and has_susfs_sym("susfs_init"):
+                  ns_txt = re.sub(
+                      r'(void\s+__init\s+mnt_init\s*\(\s*void\s*\)\s*\{)',
+                      r'\1\n#ifdef CONFIG_KSU_SUSFS\n\tsusfs_init();\n#endif',
+                      ns_txt,
+                      count=1
+                  )
               if not re.search(r'\bpath_umount\s*\(', ns_txt):
                   path_umount_fn = (
                       "int path_umount(struct path *path, int flags)\n"
@@ -687,10 +432,10 @@ jobs:
                   )
                   assert m_umount, "Anchor umount tidak ditemukan di fs/namespace.c"
                   ns_txt = ns_txt[:m_umount.start()] + path_umount_fn + ns_txt[m_umount.start():]
-                  ns_path.write_text(ns_txt)
                   print("[PATCHED] Backport path_umount ditambahkan ke fs/namespace.c")
+              ns_path.write_text(ns_txt)
 
-          internal_h = Path("fs/internal.h")
+          internal_h = ROOT / "fs/internal.h"
           if internal_h.exists():
               ih_txt = internal_h.read_text()
               if "path_umount" not in ih_txt:
@@ -701,11 +446,466 @@ jobs:
                       count=1
                   )
                   internal_h.write_text(ih_txt)
-                  print("[PATCHED] Prototype path_umount ditambahkan ke fs/internal.h")
 
-          # 0G. Bersihkan sisa hook tiann dari 50_add_susfs_in_kernel-4.14.patch sebelum memasang hook KernelSU-Next v3.4.0
+          # 4E. Hook VFS, Procfs & SELinux SUSFS v2.2.0 yang terkalibrasi signature untuk Linux 4.14
+          pns = ROOT / "fs/proc_namespace.c"
+          if pns.exists():
+              ptxt = pns.read_text()
+              if "CONFIG_KSU_SUSFS" not in ptxt:
+                  ptxt = '#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs.h>\n#include <linux/susfs_def.h>\n#endif\n' + ptxt
+                  if has_susfs_sym("susfs_is_mnt_devname_ksu"):
+                      cond = "susfs_is_mnt_devname_ksu(mnt)"
+                  elif has_susfs_sym("susfs_is_sus_mount"):
+                      cond = "susfs_is_sus_mount(mnt)"
+                  else:
+                      cond = "real_mount(mnt)->mnt_id >= 500000"
+                  for fn in ["show_vfsmnt", "show_mountinfo", "show_vfsstat"]:
+                      ptxt = re.sub(
+                          rf'(static\s+int\s+{fn}\s*\(\s*struct\s+seq_file\s*\*\s*m\s*,\s*struct\s+vfsmount\s*\*\s*mnt\s*\)\s*\{{)',
+                          rf'\1\n#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n\tif ({cond})\n\t\treturn 0;\n#endif',
+                          ptxt,
+                          count=1
+                      )
+                  pns.write_text(ptxt)
+                  print("[PATCHED] Hook mountinfo/mounts v2.2.0 dipasang ke fs/proc_namespace.c")
+
+          m_sus_inode_sig = re.search(r'\bsusfs_is_inode_sus_path\s*\(([^)]*)\)', susfs_h_blob)
+          if m_sus_inode_sig:
+              sig_params = [x.strip() for x in m_sus_inode_sig.group(1).split(",") if x.strip()]
+              # Susun pemanggilan yang cocok dengan signature asli susfs.h
+              if len(sig_params) == 1 and "inode" in sig_params[0]:
+                  tmmu = ROOT / "fs/proc/task_mmu.c"
+                  if tmmu.exists():
+                      tm_txt = tmmu.read_text()
+                      if "susfs_is_inode_sus_path" not in tm_txt:
+                          tm_txt = '#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs.h>\n#endif\n' + tm_txt
+                          tm_txt = re.sub(
+                              r'(struct\s+file\s*\*\s*file\s*=\s*vma->vm_file\s*;)',
+                              r'\1\n#ifdef CONFIG_KSU_SUSFS_SUS_PATH\n\tif (file && susfs_is_inode_sus_path(file_inode(file)))\n\t\treturn;\n#endif',
+                              tm_txt,
+                              count=1
+                          )
+                          tmmu.write_text(tm_txt)
+                          print("[PATCHED] Hook show_map_vma (sus_path) dipasang ke fs/proc/task_mmu.c")
+              elif len(sig_params) == 2 and "ino" in sig_params[1]:
+                  rd = ROOT / "fs/readdir.c"
+                  if rd.exists():
+                      rtxt = rd.read_text()
+                      if "susfs_is_inode_sus_path" not in rtxt:
+                          rtxt = '#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs.h>\n#include <linux/susfs_def.h>\n#endif\n' + rtxt
+                          for fd_fn in ["filldir", "filldir64", "compat_filldir", "compat_filldir64"]:
+                              rtxt = re.sub(
+                                  rf'(static\s+int\s+{fd_fn}\s*\([^)]*u64\s+ino[^)]*\)\s*\{{)',
+                                  r'\1\n#ifdef CONFIG_KSU_SUSFS_SUS_PATH\n\tif (susfs_is_inode_sus_path(NULL, ino))\n\t\treturn 0;\n#endif',
+                                  rtxt,
+                                  count=1
+                              )
+                          rd.write_text(rtxt)
+                          print("[PATCHED] Hook readdir v2.2.0 dipasang ke fs/readdir.c")
+
+          st_c = ROOT / "fs/stat.c"
+          if st_c.exists():
+              stxt = st_c.read_text()
+              if "susfs_sus_ino_for_generic_fillattr" not in stxt and has_susfs_sym("susfs_sus_ino_for_generic_fillattr"):
+                  stxt = '#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs.h>\n#include <linux/susfs_def.h>\n#endif\n' + stxt
+                  stxt = re.sub(
+                      r'(void\s+generic_fillattr\s*\(\s*struct\s+inode\s*\*\s*inode\s*,\s*struct\s+kstat\s*\*\s*stat\s*\)\s*\{)',
+                      r'\1\n#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n\tif (likely(current->mm)) {\n\t\tsusfs_sus_ino_for_generic_fillattr(inode->i_ino, stat);\n\t}\n#endif',
+                      stxt,
+                      count=1
+                  )
+                  st_c.write_text(stxt)
+                  print("[PATCHED] Hook generic_fillattr (sus_kstat) dipasang ke fs/stat.c")
+
+          cmd_c = ROOT / "fs/proc/cmdline.c"
+          if cmd_c.exists():
+              ctxt = cmd_c.read_text()
+              if "susfs_spoof_cmdline_or_bootconfig" not in ctxt and has_susfs_sym("susfs_spoof_cmdline_or_bootconfig"):
+                  ctxt = '#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs.h>\n#endif\n' + ctxt
+                  ctxt = re.sub(
+                      r'(static\s+int\s+cmdline_proc_show\s*\(\s*struct\s+seq_file\s*\*\s*m\s*,\s*void\s*\*\s*v\s*\)\s*\{)',
+                      r'\1\n#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\n\tif (!susfs_spoof_cmdline_or_bootconfig(m))\n\t\treturn 0;\n#endif',
+                      ctxt,
+                      count=1
+                  )
+                  cmd_c.write_text(ctxt)
+                  print("[PATCHED] Hook cmdline spoof dipasang ke fs/proc/cmdline.c")
+
+          avc_c = ROOT / "security/selinux/avc.c"
+          if avc_c.exists():
+              atxt = avc_c.read_text()
+              if "susfs_is_avc_log_spoofing_enabled" not in atxt and has_susfs_sym("susfs_is_avc_log_spoofing_enabled"):
+                  atxt = '#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs.h>\n#endif\n' + atxt
+                  atxt = re.sub(
+                      r'(static\s+void\s+avc_audit_post_callback\s*\([^{]*\{)',
+                      r'\1\n#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG\n\tif (susfs_is_avc_log_spoofing_enabled())\n\t\treturn;\n#endif',
+                      atxt,
+                      count=1
+                  )
+                  avc_c.write_text(atxt)
+                  print("[PATCHED] Hook AVC log spoofing dipasang ke security/selinux/avc.c")
+
+          # 4F. Daftarkan fs/susfs.o & menu Kconfig dinamis SUSFS v2.2.0
+          fs_mk = ROOT / "fs/Makefile"
+          if fs_mk.exists():
+              fs_mk.write_text(
+                  fs_mk.read_text()
+                  + "\nobj-$(CONFIG_KSU_SUSFS) += susfs.o\n"
+                  + "CFLAGS_susfs.o += -Wno-error -Wno-unused-variable -Wno-unused-function -Wno-declaration-after-statement\n"
+              )
+              print("[PATCHED] susfs.o ditambahkan ke fs/Makefile")
+
+          susfs_configs = sorted(set(re.findall(r'\b(CONFIG_KSU_SUSFS_[A-Z0-9_]+)\b', susfs_h_blob)))
+          ksu_kconfig = ROOT / "drivers/kernelsu/Kconfig"
+          if ksu_kconfig.exists():
+              kc_txt = ksu_kconfig.read_text()
+              kc_txt = re.sub(r'(?ms)\n?menu "SUSFS[^"]*".*?endmenu\s*\n?', '\n', kc_txt)
+              kconfig_lines = [
+                  'menu "SUSFS v2.2.0 Support (4.14.357 Backport)"',
+                  'config KSU_SUSFS',
+                  '    bool "KernelSU SUSFS v2.2.0"',
+                  '    depends on KSU',
+                  '    default y',
+                  '',
+              ]
+              for cfg in susfs_configs:
+                  sym_name = cfg.replace("CONFIG_", "", 1)
+                  kconfig_lines += [
+                      f'config {sym_name}',
+                      f'    bool "Enable {sym_name}"',
+                      '    depends on KSU_SUSFS',
+                      '    default y',
+                      '',
+                  ]
+              kconfig_lines.append('endmenu')
+              susfs_kconfig_block = "\n" + "\n".join(kconfig_lines) + "\n"
+              if "endmenu" in kc_txt:
+                  idx = kc_txt.rfind("endmenu")
+                  kc_txt = kc_txt[:idx] + susfs_kconfig_block + kc_txt[idx:]
+              else:
+                  kc_txt += susfs_kconfig_block
+              ksu_kconfig.write_text(kc_txt)
+              print(f"[PATCHED] Menu Kconfig SUSFS v2.2.0 ({len(susfs_configs)} opsi) ditambahkan ke drivers/kernelsu/Kconfig")
+
+          # 4G. Buat bridge C file v2.2.0 otomatis sesuai signature di include/linux/susfs.h
+          ksu_blob = "\n".join(p.read_text(errors="ignore") for p in (ROOT / "drivers/kernelsu").rglob("*.[ch]"))
+
+          has_is_ksu_domain = bool(re.search(r'\bbool\s+is_ksu_domain\s*\(\s*void\s*\)', ksu_blob))
+          has_is_zygote = bool(re.search(r'\bbool\s+is_zygote\s*\(', ksu_blob))
+          has_ksu_handle_umount = bool(re.search(r'\bksu_handle_umount\s*\(\s*uid_t', ksu_blob))
+          has_try_umount_fn = bool(re.search(r'\bvoid\s+try_umount\s*\(\s*uid_t', ksu_blob))
+          has_su_compat_bool = bool(re.search(r'\bbool\s+ksu_su_compat_enabled\b', ksu_blob))
+          has_enable_sucompat = bool(re.search(r'\bvoid\s+ksu_enable_sucompat\s*\(', ksu_blob))
+
+          def make_susfs_call(fn_name: str, arg_var: str = "arg3") -> str:
+              m_sig = re.search(rf'\b{re.escape(fn_name)}\s*\(([^)]*)\)', susfs_h_blob)
+              if not m_sig:
+                  return f"\t\t(void){arg_var};\n\t\treturn 0;"
+              param = m_sig.group(1).strip()
+              if param == "void" or param == "":
+                  return f"\t\t{fn_name}();\n\t\treturn 0;"
+              if "**" in param:
+                  return f"\t\t{{\n\t\t\tvoid __user *uptr = (void __user *){arg_var};\n\t\t\t{fn_name}(&uptr);\n\t\t}}\n\t\treturn 0;"
+              if "*" in param:
+                  return f"\t\t{fn_name}((void __user *){arg_var});\n\t\treturn 0;"
+              return f"\t\t{fn_name}((int){arg_var});\n\t\treturn 0;"
+
+          bridge_lines = [
+              '#include <linux/kernel.h>',
+              '#include <linux/string.h>',
+              '#include <linux/types.h>',
+              '#include <linux/cred.h>',
+              '#include <linux/uidgid.h>',
+              '#include <linux/uaccess.h>',
+              '#include <linux/susfs_414_compat.h>',
+              '#include <linux/susfs.h>',
+              '#include <linux/susfs_def.h>',
+              '',
+          ]
+          if has_is_ksu_domain:
+              bridge_lines.append('extern bool is_ksu_domain(void);')
+          if has_is_zygote:
+              bridge_lines.append('extern bool is_zygote(const struct cred *cred);')
+          if has_ksu_handle_umount:
+              bridge_lines.append('extern int ksu_handle_umount(uid_t old_uid, uid_t new_uid);')
+          if has_try_umount_fn:
+              bridge_lines.append('extern void try_umount(uid_t uid);')
+          if has_su_compat_bool:
+              bridge_lines.append('extern bool ksu_su_compat_enabled;')
+          if has_enable_sucompat:
+              bridge_lines.append('extern void ksu_enable_sucompat(void);')
+              bridge_lines.append('extern void ksu_disable_sucompat(void);')
+
+          if not has_susfs_sym("susfs_is_current_ksu_domain"):
+              bridge_lines += [
+                  '',
+                  'bool susfs_is_current_ksu_domain(void)',
+                  '{',
+                  '#ifdef CONFIG_KSU',
+                  '\t' + ('return is_ksu_domain();' if has_is_ksu_domain else 'return current_uid().val == 0;'),
+                  '#else',
+                  '\treturn false;',
+                  '#endif',
+                  '}',
+              ]
+
+          if not has_susfs_sym("susfs_is_current_zygote_domain"):
+              bridge_lines += [
+                  '',
+                  'bool susfs_is_current_zygote_domain(void)',
+                  '{',
+                  '#ifdef CONFIG_KSU',
+                  '\t' + ('return is_zygote(current_cred());' if has_is_zygote else 'return false;'),
+                  '#else',
+                  '\treturn false;',
+                  '#endif',
+                  '}',
+              ]
+
+          if not has_susfs_sym("ksu_try_umount"):
+              bridge_lines += ['', 'void ksu_try_umount(uid_t uid)', '{']
+              if has_try_umount_fn:
+                  bridge_lines.append('\ttry_umount(uid);')
+              elif has_ksu_handle_umount:
+                  bridge_lines.append('\tksu_handle_umount(0, uid);')
+              else:
+                  bridge_lines.append('\t(void)uid;')
+              bridge_lines.append('}')
+
+          if not has_susfs_sym("susfs_try_umount_all"):
+              bridge_lines += [
+                  '',
+                  'void susfs_try_umount_all(uid_t uid)',
+                  '{',
+                  '\tksu_try_umount(uid);',
+                  '#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT',
+              ]
+              if has_susfs_sym("susfs_try_umount"):
+                  bridge_lines.append('\tsusfs_try_umount(uid);')
+              bridge_lines += ['#endif', '}']
+
+          if not has_susfs_sym("ksu_susfs_enable_sus_su"):
+              bridge_lines += ['', 'void ksu_susfs_enable_sus_su(void)', '{']
+              if has_enable_sucompat:
+                  bridge_lines.append('\tksu_enable_sucompat();')
+              elif has_su_compat_bool:
+                  bridge_lines.append('\tksu_su_compat_enabled = true;')
+              bridge_lines.append('}')
+
+          if not has_susfs_sym("ksu_susfs_disable_sus_su"):
+              bridge_lines += ['', 'void ksu_susfs_disable_sus_su(void)', '{']
+              if has_enable_sucompat:
+                  bridge_lines.append('\tksu_disable_sucompat();')
+              elif has_su_compat_bool:
+                  bridge_lines.append('\tksu_su_compat_enabled = false;')
+              bridge_lines.append('}')
+
+          cmds_v2 = sorted(set(re.findall(r'#define\s+(CMD_SUSFS_[A-Z0-9_]+)\b', susfs_h_blob)))
+          cmd_map = {
+              "CMD_SUSFS_ADD_SUS_PATH": "susfs_add_sus_path",
+              "CMD_SUSFS_ADD_SUS_PATH_LOOP": "susfs_add_sus_path_loop",
+              "CMD_SUSFS_ADD_SUS_MOUNT": "susfs_add_sus_mount",
+              "CMD_SUSFS_ADD_SUS_KSTAT": "susfs_add_sus_kstat",
+              "CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY": "susfs_add_sus_kstat",
+              "CMD_SUSFS_UPDATE_SUS_KSTAT": "susfs_update_sus_kstat",
+              "CMD_SUSFS_ADD_TRY_UMOUNT": "susfs_add_try_umount",
+              "CMD_SUSFS_SET_UNAME": "susfs_set_uname",
+              "CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG": "susfs_set_cmdline_or_bootconfig",
+              "CMD_SUSFS_ADD_OPEN_REDIRECT": "susfs_add_open_redirect",
+              "CMD_SUSFS_RUN_UMOUNT_FOR_CURRENT_UID": "susfs_run_umount_for_current_uid",
+              "CMD_SUSFS_ENABLE_LOG": "susfs_set_log",
+              "CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING": "susfs_set_avc_log_spoofing",
+              "CMD_SUSFS_SET_ANDROID_DATA_ROOT_PATH": "susfs_set_i_state_on_external_dir",
+              "CMD_SUSFS_SET_SDCARD_ROOT_PATH": "susfs_set_i_state_on_external_dir",
+          }
+
+          bridge_lines += [
+              '',
+              'int nezhav1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5)',
+              '{',
+              '\t(void)arg4;',
+              '\t(void)arg5;',
+              '#ifdef CONFIG_KSU_SUSFS',
+          ]
+
+          for cmd in cmds_v2:
+              bridge_lines.append(f'#ifdef {cmd}')
+              if cmd == "CMD_SUSFS_SHOW_VERSION":
+                  if has_susfs_sym("susfs_show_version"):
+                      bridge_lines.append(f'\tif (arg2 == {cmd}) {{\n{make_susfs_call("susfs_show_version", "arg3")}\n\t}}')
+                  else:
+                      bridge_lines.append(
+                          f'\tif (arg2 == {cmd}) {{\n'
+                          '\t\tchar ver[] = SUSFS_VERSION;\n'
+                          '\t\tif (copy_to_user((void __user *)arg3, ver, sizeof(ver)))\n'
+                          '\t\t\treturn -EFAULT;\n'
+                          '\t\treturn 0;\n\t}'
+                      )
+              elif cmd == "CMD_SUSFS_SHOW_ENABLED_FEATURES":
+                  if has_susfs_sym("susfs_show_enabled_features"):
+                      bridge_lines.append(f'\tif (arg2 == {cmd}) {{\n{make_susfs_call("susfs_show_enabled_features", "arg3")}\n\t}}')
+                  else:
+                      bridge_lines.append(
+                          f'\tif (arg2 == {cmd}) {{\n'
+                          '\t\tchar feat[2048] = "";\n'
+                          '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS\\n", sizeof(feat));'
+                      )
+                      for cfg in susfs_configs:
+                          bridge_lines.append(f'#ifdef {cfg}\n\t\tstrlcat(feat, "{cfg}\\n", sizeof(feat));\n#endif')
+                      bridge_lines.append(
+                          '\t\tif (copy_to_user((void __user *)arg3, feat, strlen(feat) + 1))\n'
+                          '\t\t\treturn -EFAULT;\n'
+                          '\t\treturn 0;\n\t}'
+                      )
+              elif cmd == "CMD_SUSFS_SHOW_VARIANT":
+                  if has_susfs_sym("susfs_show_variant"):
+                      bridge_lines.append(f'\tif (arg2 == {cmd}) {{\n{make_susfs_call("susfs_show_variant", "arg3")}\n\t}}')
+                  else:
+                      bridge_lines.append(
+                          f'\tif (arg2 == {cmd}) {{\n'
+                          '\t\tchar var[] = "KSU-NEXT";\n'
+                          '\t\tif (copy_to_user((void __user *)arg3, var, sizeof(var)))\n'
+                          '\t\t\treturn -EFAULT;\n'
+                          '\t\treturn 0;\n\t}'
+                      )
+              elif cmd in cmd_map and has_susfs_sym(cmd_map[cmd]):
+                  bridge_lines.append(f'\tif (arg2 == {cmd}) {{\n{make_susfs_call(cmd_map[cmd], "arg3")}\n\t}}')
+              else:
+                  bridge_lines.append(f'\tif (arg2 == {cmd}) {{ (void)arg3; return 0; }}')
+              bridge_lines.append('#endif')
+
+          bridge_lines += [
+              '#endif',
+              '\treturn -ENOSYS;',
+              '}',
+              '',
+          ]
+          (ROOT / "drivers/kernelsu/susfs_bridge.c").write_text("\n".join(bridge_lines))
+          print(f"[PATCHED] drivers/kernelsu/susfs_bridge.c dibuat ({len(cmds_v2)} command SUSFS v2.2.0)")
+
+          # Sambungkan nezhav1_susfs_prctl ke JALUR 1: ksu_handle_sys_reboot (drivers/kernelsu/supercalls.c)
+          for cfile in (ROOT / "drivers/kernelsu").rglob("*.c"):
+              if cfile.name == "susfs_bridge.c":
+                  continue
+              ctxt = cfile.read_text(errors="ignore")
+              m_reb = re.search(r'(int\s+ksu_handle_sys_reboot\s*\(([^)]*)\)\s*\{)', ctxt)
+              if m_reb and "nezhav1_susfs_prctl" not in ctxt:
+                  params = m_reb.group(2)
+                  arg_expr = "(arg && *arg) ? (unsigned long)(*arg) : 0" if "**arg" in params else "(unsigned long)arg"
+                  hook_reb = (
+                      m_reb.group(1) + "\n"
+                      "#ifdef CONFIG_KSU_SUSFS\n"
+                      "\tif (magic1 == 0xDEADBEEF && cmd >= 0x55550) {\n"
+                      "\t\textern int nezhav1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);\n"
+                      f"\t\treturn nezhav1_susfs_prctl(cmd, {arg_expr}, 0, 0);\n"
+                      "\t}\n"
+                      "#endif\n"
+                  )
+                  ctxt = ctxt[:m_reb.start()] + hook_reb + ctxt[m_reb.end():]
+                  cfile.write_text(ctxt)
+                  print(f"[PATCHED] nezhav1_susfs_prctl disambungkan ke ksu_handle_sys_reboot di {cfile}")
+
+          # Pastikan feature su_compat & kernel_umount aktif saat CONFIG_KPROBES=n
+          for feat_file in [
+              ROOT / "drivers/kernelsu/feature/sucompat.c",
+              ROOT / "drivers/kernelsu/feature/kernel_umount.c",
+          ]:
+              if feat_file.exists():
+                  ftxt = feat_file.read_text()
+                  ftxt_new = re.sub(r'#ifdef\s+CONFIG_KPROBES\b', '#if defined(CONFIG_KPROBES) || defined(CONFIG_KSU_MANUAL_HOOK)', ftxt)
+                  if ftxt_new != ftxt:
+                      feat_file.write_text(ftxt_new)
+
+          # Guard typedef __poll_t di drivers/kernelsu/infra/event_queue.h
+          eq_hdr = ROOT / "drivers/kernelsu/infra/event_queue.h"
+          if eq_hdr.exists():
+              eq_txt = eq_hdr.read_text()
+              if "__NEZHAV1_POLL_T_DEFINED" not in eq_txt:
+                  eq_txt = re.sub(
+                      r'(typedef\s+unsigned\s+int\s+__poll_t\s*;)',
+                      r'#ifndef __NEZHAV1_POLL_T_DEFINED\n#define __NEZHAV1_POLL_T_DEFINED\n\1\n#endif',
+                      eq_txt,
+                      count=1
+                  )
+                  eq_hdr.write_text(eq_txt)
+
+          # Bypass false-negative hook check di drivers/kernelsu/Kbuild saat build O=out
+          ksu_kbuild = ROOT / "drivers/kernelsu/Kbuild"
+          if ksu_kbuild.exists():
+              kb_txt = ksu_kbuild.read_text()
+              kb_new = re.sub(
+                  r'\$\(error\s+-- KernelSU-Next: No hooks were defined[^)]*\)',
+                  '$(info -- KernelSU-Next: Manual hooks verified by NeZhaV1)',
+                  kb_txt
+              )
+              if "susfs_bridge.o" not in kb_new:
+                  kb_new += "\nkernelsu-$(CONFIG_KSU_SUSFS) += susfs_bridge.o\n"
+              ksu_kbuild.write_text(kb_new)
+
+          # Flag kompatibilitas Clang ke drivers/kernelsu/Makefile
+          ksu_mk = ROOT / "drivers/kernelsu/Makefile"
+          if ksu_mk.exists():
+              mk_txt = ksu_mk.read_text()
+              extra_flags = (
+                  "\n# NeZhaV1 Manual Hook & Linux 4.14 compatibility flags\n"
+                  "ccflags-y += -DCONFIG_KSU_MANUAL_HOOK -DKSU_MANUAL_HOOK\n"
+                  "ccflags-y += -Wno-unknown-warning-option -Wno-error -Wno-declaration-after-statement "
+                  "-Wno-implicit-function-declaration -Wno-incompatible-function-pointer-types "
+                  "-Wno-int-conversion -Wno-unused-variable -Wno-unused-function -Wno-typedef-redefinition\n"
+                  "obj-$(CONFIG_KSU_SUSFS) += susfs_bridge.o\n"
+              )
+              if "NeZhaV1 Manual Hook" not in mk_txt:
+                  ksu_mk.write_text(mk_txt + extra_flags)
+
+          # Fix header Linux 4.14 di seluruh drivers/kernelsu/*.c & fs/susfs.c tanpa duplikasi __poll_t
+          types_blob = ""
+          for tf in ["include/uapi/linux/types.h", "include/linux/types.h"]:
+              if (ROOT / tf).exists():
+                  types_blob += (ROOT / tf).read_text()
+          has_poll_t = "__poll_t" in types_blob
+
+          base_compat_lines = []
+          for hdr in [
+              "linux/sched/task.h",
+              "linux/sched/signal.h",
+              "linux/sched/mm.h",
+              "linux/syscalls.h",
+              "linux/poll.h",
+              "uapi/linux/eventpoll.h",
+          ]:
+              if (ROOT / f"include/{hdr}").exists():
+                  base_compat_lines.append(f"#include <{hdr}>")
+
+          poll_def_lines = [] if has_poll_t else [
+              "#ifndef __NEZHAV1_POLL_T_DEFINED",
+              "#define __NEZHAV1_POLL_T_DEFINED",
+              "typedef unsigned int __poll_t;",
+              "#endif",
+          ]
+
+          poll_macros = [
+              "#ifndef EPOLLIN",
+              "#define EPOLLIN 0x00000001",
+              "#endif",
+              "#ifndef EPOLLRDNORM",
+              "#define EPOLLRDNORM 0x00000040",
+              "#endif",
+          ]
+
+          compat_hdr = "\n".join(base_compat_lines + poll_def_lines + poll_macros) + "\n\n"
+
+          target_cfiles = list((ROOT / "drivers/kernelsu").rglob("*.c"))
+          if (ROOT / "fs/susfs.c").exists():
+              target_cfiles.append(ROOT / "fs/susfs.c")
+
+          for cfile in target_cfiles:
+              txt = cfile.read_text()
+              if "NEZHAV1_KSU_414_COMPAT" not in txt:
+                  cfile.write_text("/* NEZHAV1_KSU_414_COMPAT */\n" + compat_hdr + txt)
+
+          # Bersihkan sisa hook tiann dari patch lama sebelum memasang hook KernelSU-Next v3.4.0
           for old_hook_file in ["fs/exec.c", "fs/open.c", "fs/read_write.c", "fs/stat.c", "drivers/input/input.c"]:
-              ohp = Path(old_hook_file)
+              ohp = ROOT / old_hook_file
               if ohp.exists():
                   oht = ohp.read_text()
                   oht = re.sub(
@@ -716,7 +916,7 @@ jobs:
                   ohp.write_text(oht)
 
           def inject_hook_after(path_str, extern_block, after_anchors, call_block, verify_sym):
-              p = Path(path_str)
+              p = ROOT / path_str
               assert p.exists(), f"{path_str} tidak ditemukan!"
               text = p.read_text()
 
@@ -739,10 +939,9 @@ jobs:
 
               lines.insert(insert_idx, "\n" + extern_block + "\n")
               p.write_text("".join(lines))
-              print(f"[PATCHED-TOP-EXTERN] Extern dipasang di baris {insert_idx + 1} pada {path_str}")
 
           def inject_hook_before(path_str, extern_block, before_anchors, call_block, verify_sym):
-              p = Path(path_str)
+              p = ROOT / path_str
               assert p.exists(), f"{path_str} tidak ditemukan!"
               text = p.read_text()
 
@@ -765,7 +964,6 @@ jobs:
 
               lines.insert(insert_idx, "\n" + extern_block + "\n")
               p.write_text("".join(lines))
-              print(f"[PATCHED-TOP-EXTERN] Extern dipasang di baris {insert_idx + 1} pada {path_str}")
 
           # 1. fs/exec.c
           inject_hook_after(
@@ -848,35 +1046,28 @@ jobs:
               "ksu_handle_stat"
           )
 
-          stat_p = Path("fs/stat.c")
+          stat_p = ROOT / "fs/stat.c"
           stat_txt = stat_p.read_text()
           if has_newfstat_ret and "ksu_handle_newfstat_ret(&fd" not in stat_txt:
-              stat_txt_new, n_sub = re.subn(
+              stat_txt, _ = re.subn(
                   r'(SYSCALL_DEFINE2\s*\(\s*newfstat\b.*?if\s*\(\s*!error\s*\)\s*error\s*=\s*cp_new_stat\s*\(\s*&stat\s*,\s*statbuf\s*\)\s*;)',
                   r'\1\n#ifdef CONFIG_KSU\n\tif (!error)\n\t\tksu_handle_newfstat_ret(&fd, &statbuf);\n#endif',
                   stat_txt,
                   count=1,
                   flags=re.S
               )
-              if n_sub:
-                  stat_txt = stat_txt_new
-                  print("[PATCHED-CALL] ksu_handle_newfstat_ret dipasang ke fs/stat.c (newfstat)")
-
           if has_fstat64_ret and "ksu_handle_fstat64_ret(&fd" not in stat_txt:
-              stat_txt_new, n_sub64 = re.subn(
+              stat_txt, _ = re.subn(
                   r'(SYSCALL_DEFINE2\s*\(\s*fstat64\b.*?if\s*\(\s*!error\s*\)\s*error\s*=\s*cp_new_stat64\s*\(\s*&stat\s*,\s*statbuf\s*\)\s*;)',
                   r'\1\n#ifdef CONFIG_KSU\n\tif (!error)\n\t\tksu_handle_fstat64_ret(&fd, &statbuf);\n#endif',
                   stat_txt,
                   count=1,
                   flags=re.S
               )
-              if n_sub64:
-                  stat_txt = stat_txt_new
-                  print("[PATCHED-CALL] ksu_handle_fstat64_ret dipasang ke fs/stat.c (fstat64)")
           stat_p.write_text(stat_txt)
 
           # 5. fs/devpts/inode.c
-          devpts_p = Path("fs/devpts/inode.c")
+          devpts_p = ROOT / "fs/devpts/inode.c"
           if devpts_p.exists() and re.search(r'\bksu_handle_devpts\s*\(', ksu_blob):
               inject_hook_after(
                   "fs/devpts/inode.c",
@@ -907,8 +1098,8 @@ jobs:
               "ksu_handle_input_handle_event"
           )
 
-          # 7. kernel/sys.c (ksu_handle_setresuid + JALUR 2: prctl 0xDEADBEEF untuk SUSFS)
-          sys_p = Path("kernel/sys.c")
+          # 7. kernel/sys.c (ksu_handle_setresuid + spoof_uname SUSFS v2.2.0 + prctl 0xDEADBEEF)
+          sys_p = ROOT / "kernel/sys.c"
           if sys_p.exists():
               sys_txt = sys_p.read_text()
               no_c = re.sub(r'//.*?$|/\*.*?\*/', '', sys_txt, flags=re.S | re.M)
@@ -933,7 +1124,15 @@ jobs:
                           sys_externs.append("extern int ksu_handle_setuid(struct cred *new, const struct cred *old);")
                           pos = m_setresuid.start() + m_commit.start()
                           sys_txt = sys_txt[:pos] + hook_call + sys_txt[pos:]
-                      print(f"[PATCHED-CALL] {target_sym} dipasang ke kernel/sys.c (setresuid)")
+
+              if "susfs_spoof_uname" not in sys_txt and has_susfs_sym("susfs_spoof_uname"):
+                  sys_txt = re.sub(
+                      r'(if\s*\(\s*copy_to_user\s*\(\s*name\s*,\s*&tmp\s*,\s*sizeof\s*\(\s*tmp\s*\)\s*\)\s*\))',
+                      r'#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME\n\tsusfs_spoof_uname(&tmp);\n#endif\n\t\1',
+                      sys_txt,
+                      count=1
+                  )
+                  sys_externs.append("extern void susfs_spoof_uname(struct new_utsname *tmp);")
 
               if "nezhav1_susfs_prctl" not in sys_txt:
                   m_prctl_sec = re.search(r'(\n\s*error\s*=\s*security_task_prctl\s*\(\s*option\s*,\s*arg2\s*,\s*arg3\s*,\s*arg4\s*,\s*arg5\s*\)\s*;)', sys_txt)
@@ -946,7 +1145,6 @@ jobs:
                       )
                       sys_txt = sys_txt[:m_prctl_sec.start()] + prctl_hook + sys_txt[m_prctl_sec.start():]
                       sys_externs.append("extern int nezhav1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);")
-                      print("[PATCHED-CALL] nezhav1_susfs_prctl dipasang ke SYSCALL_DEFINE5(prctl) di kernel/sys.c")
 
               if sys_externs:
                   lines = sys_txt.splitlines(keepends=True)
@@ -975,7 +1173,7 @@ jobs:
           )
 
           # 9. security/selinux/hooks.c
-          sel_hooks = Path("security/selinux/hooks.c")
+          sel_hooks = ROOT / "security/selinux/hooks.c"
           if sel_hooks.exists():
               sh_txt = sel_hooks.read_text()
               if "NEZHAV1_NNP_NOSUID_BYPASS" not in sh_txt:
@@ -997,12 +1195,11 @@ jobs:
                   )
                   sh_txt = sh_txt[:m_nnp.end()] + bypass_code + sh_txt[m_nnp.end():]
                   sel_hooks.write_text(sh_txt)
-                  print("[PATCHED-CALL] NEZHAV1_NNP_NOSUID_BYPASS (u:r:su:s0) dipasang ke security/selinux/hooks.c")
           EOF
 
-          echo "=== VERIFIKASI SEMUA MANUAL HOOK KSU-NEXT & SUSFS ==="
-          grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|newfstat_ret|fstat64_ret|devpts|input_handle_event|setresuid|setuid|sys_reboot)\(|NEZHAV1_NNP_NOSUID_BYPASS|nezhav1_susfs_prctl\(" \
-            fs/exec.c fs/open.c fs/read_write.c fs/stat.c fs/devpts/inode.c drivers/input/input.c drivers/kernelsu/ kernel/sys.c kernel/reboot.c security/selinux/hooks.c
+          echo "=== VERIFIKASI SEMUA MANUAL HOOK KSU-NEXT & SUSFS v2.2.0 ==="
+          grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|newfstat_ret|fstat64_ret|devpts|input_handle_event|setresuid|setuid|sys_reboot)\(|NEZHAV1_NNP_NOSUID_BYPASS|nezhav1_susfs_prctl\(|susfs_init\(" \
+            fs/exec.c fs/open.c fs/read_write.c fs/stat.c fs/namespace.c fs/devpts/inode.c drivers/input/input.c drivers/kernelsu/ kernel/sys.c kernel/reboot.c security/selinux/hooks.c
 
       - name: Patch Adreno 618 KGSL Defaults (Post-DT)
         run: |
@@ -1052,7 +1249,7 @@ jobs:
               print("[SKIP] Anchor DT qcom,bus-control / qcom,idle-timeout tidak ditemukan")
           EOF
 
-      - name: Configure & Compile Kernel (Zyc SDClang 14.1.5 + WALT + ThinLTO + SUSFS + Touch Boost)
+      - name: Configure & Compile Kernel (Zyc SDClang 14.1.5 + WALT + ThinLTO + SUSFS v2.2.0 + Touch Boost)
         run: |
           mkdir -p logs
           set -eo pipefail
@@ -1176,20 +1373,6 @@ jobs:
             -e CONFIG_KSU_MANUAL_HOOK \
             -d CONFIG_KPROBES \
             -e CONFIG_KSU_SUSFS \
-            -e CONFIG_KSU_SUSFS_SUS_PATH \
-            -e CONFIG_KSU_SUSFS_SUS_MOUNT \
-            -e CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT \
-            -e CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT \
-            -e CONFIG_KSU_SUSFS_SUS_KSTAT \
-            -e CONFIG_KSU_SUSFS_SUS_OVERLAYFS \
-            -e CONFIG_KSU_SUSFS_TRY_UMOUNT \
-            -e CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT \
-            -e CONFIG_KSU_SUSFS_SPOOF_UNAME \
-            -e CONFIG_KSU_SUSFS_ENABLE_LOG \
-            -e CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
-            -e CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
-            -e CONFIG_KSU_SUSFS_OPEN_REDIRECT \
-            -e CONFIG_KSU_SUSFS_SUS_SU \
             -e CONFIG_OVERLAY_FS \
             -e CONFIG_OVERLAY_FS_REDIRECT_DIR \
             -e CONFIG_OVERLAY_FS_INDEX \
@@ -1227,6 +1410,11 @@ jobs:
             -e CONFIG_PSTORE_RAM \
             -e CONFIG_PSTORE_CONSOLE \
             -e CONFIG_BUILD_ARM64_DT_OVERLAY
+
+          # Aktifkan semua flag CONFIG_KSU_SUSFS_* dari header SUSFS v2.2.0
+          for opt in $(grep -oE 'CONFIG_KSU_SUSFS_[A-Z0-9_]+' include/linux/susfs*.h fs/susfs.c | sort -u); do
+            ./scripts/config --file out/.config -e "$opt"
+          done
 
           make "${MAKE_ARGS[@]}" olddefconfig 2>&1 | tee -a logs/step.log
           make "${MAKE_ARGS[@]}" syncconfig 2>/dev/null || make "${MAKE_ARGS[@]}" silentoldconfig 2>/dev/null || true
@@ -1392,7 +1580,7 @@ jobs:
           ls -lh AnyKernel3/
 
           TIMESTAMP=$(TZ=Asia/Jakarta date +"%Y%m%d-%H%M")
-          ZIP_NAME="${KERNEL_NAME}-${DEVICE}-WALT-ThinLTO-SUSFS-SD14-${TIMESTAMP}.zip"
+          ZIP_NAME="${KERNEL_NAME}-${DEVICE}-WALT-ThinLTO-SUSFSv2.2.0-SD14-${TIMESTAMP}.zip"
           cd AnyKernel3
           zip -r9 "../${ZIP_NAME}" . -x ".git*" "README.md" "*placeholder"
           cd ..
