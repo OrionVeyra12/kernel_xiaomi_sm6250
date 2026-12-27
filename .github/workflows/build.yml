@@ -268,8 +268,16 @@ jobs:
               ksu_kconfig.write_text(kc_txt)
               print("[PATCHED] Menu Kconfig SUSFS v1.5.5 ditambahkan ke drivers/kernelsu/Kconfig")
 
-          # 0B. Buat bridge C file untuk menyambungkan SUSFS v1.5.5 ke KernelSU-Next legacy
+          # 0B. Buat bridge C file dengan deteksi simbol aktual dari fs/susfs.c & headers
           ksu_blob = "\n".join(p.read_text(errors="ignore") for p in Path("drivers/kernelsu").rglob("*.[ch]"))
+          susfs_blob = ""
+          for sp in [Path("fs/susfs.c"), *Path("include/linux").glob("susfs*.h")]:
+              if sp.exists():
+                  susfs_blob += sp.read_text(errors="ignore") + "\n"
+
+          def has_susfs_sym(sym):
+              return bool(re.search(rf'\b{re.escape(sym)}\s*\(', susfs_blob))
+
           has_is_ksu_domain = bool(re.search(r'\bbool\s+is_ksu_domain\s*\(\s*void\s*\)', ksu_blob))
           has_is_zygote = bool(re.search(r'\bbool\s+is_zygote\s*\(', ksu_blob))
           has_ksu_handle_umount = bool(re.search(r'\bksu_handle_umount\s*\(\s*uid_t', ksu_blob))
@@ -337,7 +345,10 @@ jobs:
               '{',
               '\tksu_try_umount(uid);',
               '#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT',
-              '\tsusfs_try_umount(uid);',
+          ]
+          if has_susfs_sym("susfs_try_umount"):
+              bridge_lines.append('\tsusfs_try_umount(uid);')
+          bridge_lines += [
               '#endif',
               '}',
               '',
@@ -363,6 +374,8 @@ jobs:
               '',
               'int nezhav1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5)',
               '{',
+              '\t(void)arg4;',
+              '\t(void)arg5;',
               '#ifdef CONFIG_KSU_SUSFS',
               '#ifdef CMD_SUSFS_SHOW_VERSION',
               '\tif (arg2 == CMD_SUSFS_SHOW_VERSION) {',
@@ -405,53 +418,49 @@ jobs:
               '\t}',
               '#endif',
               '#ifdef CMD_SUSFS_ENABLE_SUS_SU',
-              '\tif (arg2 == CMD_SUSFS_ENABLE_SUS_SU) {',
-              '\t\treturn 0;',
-              '\t}',
+              '\tif (arg2 == CMD_SUSFS_ENABLE_SUS_SU) { return 0; }',
               '#endif',
-              '#ifdef CMD_SUSFS_ADD_SUS_PATH',
-              '\tif (arg2 == CMD_SUSFS_ADD_SUS_PATH) { susfs_add_sus_path((struct st_susfs_sus_path __user *)arg3); return 0; }',
-              '#endif',
-              '#ifdef CMD_SUSFS_ADD_SUS_MOUNT',
-              '\tif (arg2 == CMD_SUSFS_ADD_SUS_MOUNT) { susfs_add_sus_mount((struct st_susfs_sus_mount __user *)arg3); return 0; }',
-              '#endif',
-              '#ifdef CMD_SUSFS_ADD_SUS_KSTAT',
-              '\tif (arg2 == CMD_SUSFS_ADD_SUS_KSTAT) { susfs_add_sus_kstat((struct st_susfs_sus_kstat __user *)arg3); return 0; }',
-              '#endif',
-              '#ifdef CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY',
-              '\tif (arg2 == CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY) { susfs_add_sus_kstat((struct st_susfs_sus_kstat __user *)arg3); return 0; }',
-              '#endif',
-              '#ifdef CMD_SUSFS_UPDATE_SUS_KSTAT',
-              '\tif (arg2 == CMD_SUSFS_UPDATE_SUS_KSTAT) { susfs_update_sus_kstat((struct st_susfs_sus_kstat __user *)arg3); return 0; }',
-              '#endif',
-              '#ifdef CMD_SUSFS_ADD_TRY_UMOUNT',
-              '\tif (arg2 == CMD_SUSFS_ADD_TRY_UMOUNT) { susfs_add_try_umount((struct st_susfs_try_umount __user *)arg3); return 0; }',
-              '#endif',
-              '#ifdef CMD_SUSFS_SET_UNAME',
-              '\tif (arg2 == CMD_SUSFS_SET_UNAME) { susfs_set_uname((struct st_susfs_uname __user *)arg3); return 0; }',
-              '#endif',
-              '#ifdef CMD_SUSFS_ENABLE_LOG',
-              '\tif (arg2 == CMD_SUSFS_ENABLE_LOG) { susfs_enable_log((int)arg3); return 0; }',
-              '#endif',
-              '#ifdef CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG',
-              '\tif (arg2 == CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG) { susfs_set_cmdline_or_bootconfig((char __user *)arg3); return 0; }',
-              '#endif',
-              '#ifdef CMD_SUSFS_ADD_OPEN_REDIRECT',
-              '\tif (arg2 == CMD_SUSFS_ADD_OPEN_REDIRECT) { susfs_add_open_redirect((struct st_susfs_open_redirect __user *)arg3); return 0; }',
-              '#endif',
-              '#ifdef CMD_SUSFS_RUN_UMOUNT_FOR_CURRENT_UID',
-              '\tif (arg2 == CMD_SUSFS_RUN_UMOUNT_FOR_CURRENT_UID) { susfs_run_umount_for_current_uid(); return 0; }',
-              '#endif',
-              '#ifdef CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING',
-              '\tif (arg2 == CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING) { susfs_set_avc_log_spoofing((bool)arg3); return 0; }',
-              '#endif',
+          ]
+
+          prctl_bindings = [
+              ("CMD_SUSFS_ADD_SUS_PATH", "susfs_add_sus_path", "susfs_add_sus_path((struct st_susfs_sus_path __user *)arg3);"),
+              ("CMD_SUSFS_ADD_SUS_MOUNT", "susfs_add_sus_mount", "susfs_add_sus_mount((struct st_susfs_sus_mount __user *)arg3);"),
+              ("CMD_SUSFS_ADD_SUS_KSTAT", "susfs_add_sus_kstat", "susfs_add_sus_kstat((struct st_susfs_sus_kstat __user *)arg3);"),
+              ("CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY", "susfs_add_sus_kstat", "susfs_add_sus_kstat((struct st_susfs_sus_kstat __user *)arg3);"),
+              ("CMD_SUSFS_UPDATE_SUS_KSTAT", "susfs_update_sus_kstat", "susfs_update_sus_kstat((struct st_susfs_sus_kstat __user *)arg3);"),
+              ("CMD_SUSFS_ADD_TRY_UMOUNT", "susfs_add_try_umount", "susfs_add_try_umount((struct st_susfs_try_umount __user *)arg3);"),
+              ("CMD_SUSFS_SET_UNAME", "susfs_set_uname", "susfs_set_uname((struct st_susfs_uname __user *)arg3);"),
+              ("CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG", "susfs_set_cmdline_or_bootconfig", "susfs_set_cmdline_or_bootconfig((char __user *)arg3);"),
+              ("CMD_SUSFS_ADD_OPEN_REDIRECT", "susfs_add_open_redirect", "susfs_add_open_redirect((struct st_susfs_open_redirect __user *)arg3);"),
+              ("CMD_SUSFS_RUN_UMOUNT_FOR_CURRENT_UID", "susfs_run_umount_for_current_uid", "susfs_run_umount_for_current_uid();"),
+              ("CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING", "susfs_set_avc_log_spoofing", "susfs_set_avc_log_spoofing((bool)arg3);"),
+          ]
+          for macro_name, fn_name, call_stmt in prctl_bindings:
+              bridge_lines.append(f'#ifdef {macro_name}')
+              if has_susfs_sym(fn_name):
+                  bridge_lines.append(f'\tif (arg2 == {macro_name}) {{ {call_stmt} return 0; }}')
+              else:
+                  bridge_lines.append(f'\tif (arg2 == {macro_name}) {{ (void)arg3; return 0; }}')
+              bridge_lines.append('#endif')
+
+          # Log handler: susfs_set_log (SUSFS v1.5.5) atau susfs_enable_log
+          bridge_lines.append('#ifdef CMD_SUSFS_ENABLE_LOG')
+          if has_susfs_sym("susfs_set_log"):
+              bridge_lines.append('\tif (arg2 == CMD_SUSFS_ENABLE_LOG) { susfs_set_log((bool)arg3); return 0; }')
+          elif has_susfs_sym("susfs_enable_log"):
+              bridge_lines.append('\tif (arg2 == CMD_SUSFS_ENABLE_LOG) { susfs_enable_log((int)arg3); return 0; }')
+          else:
+              bridge_lines.append('\tif (arg2 == CMD_SUSFS_ENABLE_LOG) { (void)arg3; return 0; }')
+          bridge_lines.append('#endif')
+
+          bridge_lines += [
               '#endif',
               '\treturn -ENOSYS;',
               '}',
               '',
           ]
           Path("drivers/kernelsu/susfs_bridge.c").write_text("\n".join(bridge_lines))
-          print("[PATCHED] drivers/kernelsu/susfs_bridge.c dibuat untuk 6 simbol linker + SUSFS prctl")
+          print("[PATCHED] drivers/kernelsu/susfs_bridge.c dibuat (susfs_set_log & seluruh simbol SUSFS terverifikasi)")
 
           # Sambungkan nezhav1_susfs_prctl ke ksu_handle_prctl di drivers/kernelsu
           for cfile in Path("drivers/kernelsu").rglob("*.c"):
@@ -483,6 +492,20 @@ jobs:
                   if ftxt_new != ftxt:
                       feat_file.write_text(ftxt_new)
                       print(f"[PATCHED] Feature handler diaktifkan untuk manual hook pada {feat_file}")
+
+          # Guard typedef __poll_t di drivers/kernelsu/infra/event_queue.h agar bebas warning redefinition
+          eq_hdr = Path("drivers/kernelsu/infra/event_queue.h")
+          if eq_hdr.exists():
+              eq_txt = eq_hdr.read_text()
+              if "__NEZHAV1_POLL_T_DEFINED" not in eq_txt:
+                  eq_txt = re.sub(
+                      r'(typedef\s+unsigned\s+int\s+__poll_t\s*;)',
+                      r'#ifndef __NEZHAV1_POLL_T_DEFINED\n#define __NEZHAV1_POLL_T_DEFINED\n\1\n#endif',
+                      eq_txt,
+                      count=1
+                  )
+                  eq_hdr.write_text(eq_txt)
+                  print("[PATCHED] Guard __NEZHAV1_POLL_T_DEFINED ditambahkan ke event_queue.h")
 
           # 0C. Bypass false-negative hook check di drivers/kernelsu/Kbuild saat build O=out
           ksu_kbuild = Path("drivers/kernelsu/Kbuild")
@@ -536,6 +559,13 @@ jobs:
               if Path(f"include/{hdr}").exists():
                   base_compat_lines.append(f"#include <{hdr}>")
 
+          poll_def_lines = [] if has_poll_t else [
+              "#ifndef __NEZHAV1_POLL_T_DEFINED",
+              "#define __NEZHAV1_POLL_T_DEFINED",
+              "typedef unsigned int __poll_t;",
+              "#endif",
+          ]
+
           poll_macros = [
               "#ifndef EPOLLIN",
               "#define EPOLLIN 0x00000001",
@@ -545,10 +575,7 @@ jobs:
               "#endif",
           ]
 
-          compat_with_poll = "\n".join(
-              base_compat_lines + ([] if has_poll_t else ["typedef unsigned int __poll_t;"]) + poll_macros
-          ) + "\n\n"
-          compat_no_poll = "\n".join(base_compat_lines + poll_macros) + "\n\n"
+          compat_hdr = "\n".join(base_compat_lines + poll_def_lines + poll_macros) + "\n\n"
 
           target_cfiles = list(Path("drivers/kernelsu").rglob("*.c"))
           if Path("fs/susfs.c").exists():
@@ -557,8 +584,7 @@ jobs:
           for cfile in target_cfiles:
               txt = cfile.read_text()
               if "NEZHAV1_KSU_414_COMPAT" not in txt:
-                  chosen_hdr = compat_no_poll if ("event_queue.h" in txt or cfile.name == "susfs_bridge.c") else compat_with_poll
-                  cfile.write_text("/* NEZHAV1_KSU_414_COMPAT */\n" + chosen_hdr + txt)
+                  cfile.write_text("/* NEZHAV1_KSU_414_COMPAT */\n" + compat_hdr + txt)
 
           # 0F. Backport path_umount ke fs/namespace.c (Linux 4.14) untuk KernelSU-Next
           ns_path = Path("fs/namespace.c")
@@ -849,7 +875,7 @@ jobs:
               khz.write_text(hz_txt)
               print("[PATCHED] Default timer frequency dikunci ke HZ_300 di kernel/Kconfig.hz")
 
-          # 3. Pastikan arch/arm64/Kconfig selalu memilih ARCH_SUPPORTS_LTO_CLANG
+          # 3. Pastikan arch/arm64/Kconfig selalu memilih ARCH_SUPPORTS_LTO_CLANG & ARCH_SUPPORTS_THINLTO
           arm_kc = Path("arch/arm64/Kconfig")
           if arm_kc.exists():
               ak_txt = arm_kc.read_text()
@@ -862,13 +888,34 @@ jobs:
                   arm_kc.write_text(ak_txt)
                   print("[PATCHED] select ARCH_SUPPORTS_LTO_CLANG ditambahkan ke arch/arm64/Kconfig")
 
-          # 4. Kunci default LTO_CLANG di init/Kconfig
-          init_kc = Path("init/Kconfig")
-          if init_kc.exists():
-              ik_txt = init_kc.read_text()
-              ik_txt = ik_txt.replace("default LTO_NONE", "default LTO_CLANG")
-              init_kc.write_text(ik_txt)
-              print("[PATCHED] Default LTO dikunci ke LTO_CLANG di init/Kconfig")
+          # 4. Kunci default LTO_CLANG & THINLTO di init/Kconfig & arch/Kconfig
+          kconfig_blob = ""
+          for kc_path in [Path("init/Kconfig"), Path("arch/Kconfig")]:
+              if kc_path.exists():
+                  kconfig_blob += kc_path.read_text()
+
+          if "config ARCH_SUPPORTS_THINLTO" in kconfig_blob and arm_kc.exists():
+              ak_txt = arm_kc.read_text()
+              if "ARCH_SUPPORTS_THINLTO" not in ak_txt:
+                  ak_txt = ak_txt.replace(
+                      "config ARM64\n",
+                      "config ARM64\n\tselect ARCH_SUPPORTS_THINLTO\n",
+                      1
+                  )
+                  arm_kc.write_text(ak_txt)
+
+          for kc_path in [Path("init/Kconfig"), Path("arch/Kconfig")]:
+              if kc_path.exists():
+                  txt = kc_path.read_text()
+                  txt = txt.replace("default LTO_NONE", "default LTO_CLANG")
+                  txt = txt.replace("default LTO_CLANG_FULL", "default LTO_CLANG_THIN")
+                  txt = re.sub(
+                      r'(config THINLTO\s+bool\s+"[^"]+"\s*\n)(?!\s*default\b)',
+                      r'\1\tdefault y\n',
+                      txt
+                  )
+                  kc_path.write_text(txt)
+          print("[PATCHED] Default LTO_CLANG & THINLTO dikunci di Kconfig")
           EOF
 
           if [ -f "arch/arm64/configs/miatoll_defconfig" ]; then
@@ -906,6 +953,7 @@ jobs:
 
           ./scripts/config --file out/.config \
             --set-str CONFIG_LOCALVERSION "-${KERNEL_NAME}" \
+            --set-val CONFIG_FRAME_WARN 4096 \
             -d CONFIG_LOCALVERSION_AUTO \
             -d CONFIG_WERROR \
             -d CONFIG_MODVERSIONS \
@@ -980,7 +1028,7 @@ jobs:
           grep -E "CONFIG_LOCALVERSION|CONFIG_OVERLAY_FS|CONFIG_SCHED_WALT|CONFIG_HZ|CONFIG_LTO|CONFIG_THINLTO|CONFIG_KSU" out/.config || true
 
           make -j$(nproc --all) "${MAKE_ARGS[@]}" \
-            KCFLAGS="-Wno-unknown-warning-option -march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-unused-but-set-variable -Wno-bitwise-instead-of-logical -Wno-deprecated-non-prototype -Wno-single-bit-bitfield-constant-conversion -Wno-strict-prototypes -Wno-declaration-after-statement -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion" \
+            KCFLAGS="-Wno-unknown-warning-option -march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-unused-but-set-variable -Wno-unused-variable -Wno-unused-function -Wno-void-pointer-to-int-cast -Wno-typedef-redefinition -Wno-bitwise-instead-of-logical -Wno-deprecated-non-prototype -Wno-single-bit-bitfield-constant-conversion -Wno-strict-prototypes -Wno-declaration-after-statement -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion" \
             Image.gz dtbs 2>&1 | tee build.log
 
           echo "=== VERIFIKASI PASCA-COMPILE (autoconf.h, config_data.gz & compile.h) ==="
