@@ -32,13 +32,15 @@ jobs:
 
       - name: Install Build Dependencies
         run: |
-          sudo apt-get update -y
+          mkdir -p logs
+          set -o pipefail
+          sudo apt-get update -y 2>&1 | tee -a logs/step.log
           sudo apt-get install -y \
             bc bison build-essential ccache curl flex git gnupg gperf \
             imagemagick libelf-dev libncurses5 libncurses5-dev libtinfo5 \
             libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool \
             squashfs-tools xsltproc zip zlib1g-dev python3 device-tree-compiler \
-            wget xz-utils gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+            wget xz-utils gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi 2>&1 | tee -a logs/step.log
 
       - name: Setup ccache
         uses: actions/cache@v4
@@ -50,23 +52,92 @@ jobs:
 
       - name: Setup Zyc SDClang 14.1.5 Toolchain
         run: |
-          mkdir -p "$HOME/toolchains/sdclang"
-          git clone --depth=1 https://gitlab.com/ZyCromerZ/sdclang-14.1.5.git "$HOME/toolchains/sdclang"
+          mkdir -p "$HOME/toolchains/sdclang" logs
+          export GIT_TERMINAL_PROMPT=0
+
+          DOWNLOADED=0
+          for SPEC in \
+            "14.1.5|https://github.com/ZyCromerZ/SDClang.git" \
+            "main|https://github.com/ZyCromerZ/SDClang.git" \
+            "14.1.5|https://gitlab.com/ZyCromerZ/SDClang.git" \
+            "main|https://gitlab.com/ZyCromerZ/SDClang.git" \
+            "main|https://gitlab.com/ZyCromerZ/sdclang-14.git"; do
+            BR="${SPEC%%|*}"
+            URL="${SPEC#*|}"
+            echo "Mencoba clone $URL (branch: $BR)..." | tee -a logs/step.log
+            if git clone --depth=1 -b "$BR" "$URL" "$HOME/toolchains/sdclang" >>logs/step.log 2>&1; then
+              DOWNLOADED=1
+              break
+            fi
+            rm -rf "$HOME/toolchains/sdclang"
+            mkdir -p "$HOME/toolchains/sdclang"
+          done
+
+          if [ "$DOWNLOADED" -eq 0 ]; then
+            echo "Mencari arsip Zyc SDClang 14.1.5 dari GitHub Releases..." | tee -a logs/step.log
+            python3 - << 'EOF' 2>&1 | tee -a logs/step.log
+          import json, urllib.request, tarfile, zipfile
+          from pathlib import Path
+
+          dest = Path.home() / "toolchains/sdclang"
+          urls_to_check = [
+              "https://api.github.com/repos/ZyCromerZ/SDClang/releases",
+              "https://api.github.com/repos/ZyCromerZ/Clang/releases",
+          ]
+          asset_url = None
+          asset_name = ""
+          for api_url in urls_to_check:
+              try:
+                  req = urllib.request.Request(api_url, headers={"User-Agent": "Mozilla/5.0"})
+                  with urllib.request.urlopen(req, timeout=25) as resp:
+                      releases = json.loads(resp.read().decode())
+                  for rel in releases:
+                      for a in rel.get("assets", []):
+                          name = a.get("name", "")
+                          if "14.1.5" in name and (name.endswith(".tar.gz") or name.endswith(".tar.xz") or name.endswith(".zip")):
+                              asset_url = a["browser_download_url"]
+                              asset_name = name
+                              break
+                      if asset_url:
+                          break
+              except Exception as e:
+                  print(f"Warning: gagal cek {api_url}: {e}")
+              if asset_url:
+                  break
+
+          if not asset_url:
+              raise RuntimeError("Error: Arsip Zyc SDClang 14.1.5 tidak ditemukan di GitHub maupun GitLab!")
+
+          print(f"Mengunduh {asset_name} dari {asset_url}...")
+          archive_path = dest / asset_name
+          urllib.request.urlretrieve(asset_url, archive_path)
+          if asset_name.endswith(".zip"):
+              with zipfile.ZipFile(archive_path, "r") as zf:
+                  zf.extractall(dest)
+          else:
+              with tarfile.open(archive_path, "r:*") as tf:
+                  tf.extractall(dest)
+          archive_path.unlink(missing_ok=True)
+          EOF
+          fi
+
           CLANG_BIN=$(dirname "$(find "$HOME/toolchains/sdclang" -path "*/bin/clang" | head -n 1)")
           if [ -z "$CLANG_BIN" ] || [ ! -d "$CLANG_BIN" ]; then
-            echo "Error: folder bin clang tidak ditemukan di $HOME/toolchains/sdclang"
+            echo "Error: folder bin clang tidak ditemukan di $HOME/toolchains/sdclang" | tee -a logs/step.log
             exit 1
           fi
-          echo "SDClang bin ditemukan di: $CLANG_BIN"
+          echo "SDClang bin ditemukan di: $CLANG_BIN" | tee -a logs/step.log
           echo "$CLANG_BIN" >> $GITHUB_PATH
-          "$CLANG_BIN/clang" --version
+          "$CLANG_BIN/clang" --version 2>&1 | tee -a logs/step.log
 
       - name: Setup KernelSU-Next (Legacy + Manual Hook 4.14)
         run: |
+          mkdir -p logs
+          set -o pipefail
           rm -rf KernelSU KernelSU-Next drivers/kernelsu
-          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy 2>&1 | tee -a logs/step.log
 
-          python3 - << 'EOF'
+          python3 - << 'EOF' 2>&1 | tee -a logs/step.log
           import re
           from pathlib import Path
 
@@ -312,7 +383,8 @@ jobs:
 
       - name: Patch Adreno 618 KGSL Defaults (Post-DT)
         run: |
-          python3 - << 'EOF'
+          mkdir -p logs
+          python3 - << 'EOF' 2>&1 | tee -a logs/step.log
           import re
           from pathlib import Path
 
@@ -359,6 +431,7 @@ jobs:
 
       - name: Configure & Compile Kernel (Zyc SDClang 14.1.5 + WALT + ThinLTO + Touch Boost)
         run: |
+          mkdir -p logs
           set -eo pipefail
 
           # Hapus label -openela dari Makefile & file localversion agar nama kernel murni 4.14.357-NeZhaV1
@@ -366,7 +439,7 @@ jobs:
           rm -f localversion*
 
           # Ubah label "clang version 14.1.5" menjadi "Zyc SDClang 14.1.5" di info versi kernel
-          python3 - << 'EOF'
+          python3 - << 'EOF' 2>&1 | tee -a logs/step.log
           from pathlib import Path
 
           mk = Path("scripts/mkcompile_h")
@@ -393,11 +466,11 @@ jobs:
             if [ -n "$FOUND_DEFCONFIG" ]; then
               DEFCONFIG="${FOUND_DEFCONFIG#arch/arm64/configs/}"
             else
-              echo "Defconfig miatoll tidak ditemukan!"
+              echo "Error: Defconfig miatoll tidak ditemukan!" | tee -a logs/step.log
               exit 1
             fi
           fi
-          echo "Using defconfig: $DEFCONFIG"
+          echo "Using defconfig: $DEFCONFIG" | tee -a logs/step.log
 
           MAKE_ARGS=(
             O=out
@@ -413,7 +486,7 @@ jobs:
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
           )
 
-          make "${MAKE_ARGS[@]}" "$DEFCONFIG"
+          make "${MAKE_ARGS[@]}" "$DEFCONFIG" 2>&1 | tee -a logs/step.log
 
           # Matikan fitur tracing/debug bawaan defconfig yang memblokir LTO_CLANG di 4.14
           ./scripts/config --file out/.config \
@@ -463,7 +536,7 @@ jobs:
             -e CONFIG_PSTORE_CONSOLE \
             -e CONFIG_BUILD_ARM64_DT_OVERLAY
 
-          make "${MAKE_ARGS[@]}" olddefconfig
+          make "${MAKE_ARGS[@]}" olddefconfig 2>&1 | tee -a logs/step.log
 
           echo "=== VERIFIKASI KERNELRELEASE, OVERLAYFS, WALT, THINLTO, TOUCH & COMPILER ==="
           make "${MAKE_ARGS[@]}" -s kernelrelease || true
@@ -485,48 +558,54 @@ jobs:
         if: always()
         run: |
           mkdir -p logs
+          touch logs/error.txt logs/error1.txt logs/error2.txt logs/warning.txt logs/step.log
+
+          SOURCE_LOG="logs/step.log"
           if [ -f "build.log" ]; then
-            grep -iE "error:|fatal error:|undefined reference|ld\.lld: error:|No rule to make target|cannot find|\*\*\* -- KernelSU" build.log > logs/error.txt || true
-            grep -E "\*\*\* .* Error 1" build.log > logs/error1.txt || true
-            grep -E "\*\*\* .* Error 2" build.log > logs/error2.txt || true
-            grep -iE "warning:" build.log > logs/warning.txt || true
-
-            if [ ! -s "logs/error.txt" ] && [ -s "logs/error1.txt" ]; then
-              grep -B 30 -m 1 -E "\*\*\* .* Error 1" build.log > logs/error.txt || true
-            elif [ ! -s "logs/error.txt" ] && [ -s "logs/error2.txt" ]; then
-              grep -B 30 -m 1 -E "\*\*\* .* Error 2" build.log > logs/error.txt || true
-            fi
-
-            if [ -s "logs/error.txt" ]; then
-              while IFS= read -r line; do
-                echo "::error title=Compile / Linker Error::${line}"
-              done < <(head -n 20 logs/error.txt)
-            fi
-
-            {
-              echo "## Ringkasan Log Compile (${KERNEL_NAME})"
-              echo "| File Log | Jumlah Baris |"
-              echo "| :--- | :---: |"
-              echo "| \`error.txt\` | $(wc -l < logs/error.txt) |"
-              echo "| \`error1.txt\` | $(wc -l < logs/error1.txt) |"
-              echo "| \`error2.txt\` | $(wc -l < logs/error2.txt) |"
-              echo "| \`warning.txt\` | $(wc -l < logs/warning.txt) |"
-              echo ""
-
-              for f in logs/error.txt logs/error1.txt logs/error2.txt logs/warning.txt; do
-                fname=$(basename "$f")
-                echo "### ${fname}"
-                if [ -s "$f" ]; then
-                  echo '```text'
-                  head -n 80 "$f"
-                  echo '```'
-                else
-                  echo "_Kosong (0 baris)_"
-                fi
-                echo ""
-              done
-            } >> "$GITHUB_STEP_SUMMARY"
+            cat build.log >> logs/step.log
+            SOURCE_LOG="build.log"
           fi
+
+          grep -iE "error:|fatal error:|undefined reference|ld\.lld: error:|No rule to make target|cannot find|\*\*\* -- KernelSU|RuntimeError:" "$SOURCE_LOG" > logs/error.txt || true
+          grep -E "\*\*\* .* Error 1" "$SOURCE_LOG" > logs/error1.txt || true
+          grep -E "\*\*\* .* Error 2" "$SOURCE_LOG" > logs/error2.txt || true
+          grep -iE "warning:" "$SOURCE_LOG" > logs/warning.txt || true
+
+          if [ ! -s "logs/error.txt" ] && [ -s "logs/error1.txt" ]; then
+            grep -B 30 -m 1 -E "\*\*\* .* Error 1" "$SOURCE_LOG" > logs/error.txt || true
+          elif [ ! -s "logs/error.txt" ] && [ -s "logs/error2.txt" ]; then
+            grep -B 30 -m 1 -E "\*\*\* .* Error 2" "$SOURCE_LOG" > logs/error.txt || true
+          fi
+
+          if [ -s "logs/error.txt" ]; then
+            while IFS= read -r line; do
+              echo "::error title=Build / Compile Error::${line}"
+            done < <(head -n 20 logs/error.txt)
+          fi
+
+          {
+            echo "## Ringkasan Log Compile (${KERNEL_NAME})"
+            echo "| File Log | Jumlah Baris |"
+            echo "| :--- | :---: |"
+            echo "| \`error.txt\` | $(wc -l < logs/error.txt) |"
+            echo "| \`error1.txt\` | $(wc -l < logs/error1.txt) |"
+            echo "| \`error2.txt\` | $(wc -l < logs/error2.txt) |"
+            echo "| \`warning.txt\` | $(wc -l < logs/warning.txt) |"
+            echo ""
+
+            for f in logs/error.txt logs/error1.txt logs/error2.txt logs/warning.txt; do
+              fname=$(basename "$f")
+              echo "### ${fname}"
+              if [ -s "$f" ]; then
+                echo '```text'
+                head -n 80 "$f"
+                echo '```'
+              else
+                echo "_Kosong (0 baris)_"
+              fi
+              echo ""
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Separated Logs (error, error1, error2, warning)
         if: always()
