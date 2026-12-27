@@ -656,6 +656,7 @@ jobs:
               stxt = st_c.read_text()
               if "susfs_sus_ino_for_generic_fillattr" not in stxt and has_susfs_sym("susfs_sus_ino_for_generic_fillattr"):
                   ext_decl = get_susfs_extern("susfs_sus_ino_for_generic_fillattr", "void susfs_sus_ino_for_generic_fillattr(unsigned long ino, struct kstat *stat)")
+                  first_arg = "inode" if re.search(r'\(\s*struct\s+inode\s*\*', ext_decl) else "inode->i_ino"
                   stxt = (
                       '#ifdef CONFIG_KSU_SUSFS\n'
                       '#include <linux/susfs_def.h>\n'
@@ -665,18 +666,22 @@ jobs:
                   )
                   stxt = re.sub(
                       r'(void\s+generic_fillattr\s*\(\s*struct\s+inode\s*\*\s*inode\s*,\s*struct\s+kstat\s*\*\s*stat\s*\)\s*\{)',
-                      r'\1\n#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n\tif (likely(current->mm)) {\n\t\tsusfs_sus_ino_for_generic_fillattr(inode->i_ino, stat);\n\t}\n#endif',
+                      rf'\1\n#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n\tif (likely(current->mm)) {{\n\t\tsusfs_sus_ino_for_generic_fillattr({first_arg}, stat);\n\t}}\n#endif',
                       stxt,
                       count=1
                   )
                   st_c.write_text(stxt)
-                  print("[PATCHED] Hook generic_fillattr (sus_kstat) dipasang ke fs/stat.c")
+                  print(f"[PATCHED] Hook generic_fillattr (sus_kstat, arg1={first_arg}) dipasang ke fs/stat.c")
 
           cmd_c = ROOT / "fs/proc/cmdline.c"
           if cmd_c.exists():
               ctxt = cmd_c.read_text()
               if "susfs_spoof_cmdline_or_bootconfig" not in ctxt and has_susfs_sym("susfs_spoof_cmdline_or_bootconfig"):
-                  ext_decl = get_susfs_extern("susfs_spoof_cmdline_or_bootconfig", "int susfs_spoof_cmdline_or_bootconfig(struct seq_file *m)")
+                  ext_decl = get_susfs_extern("susfs_spoof_cmdline_or_bootconfig", "void susfs_spoof_cmdline_or_bootconfig(struct seq_file *m)")
+                  is_void_ret = bool(re.search(r'\bvoid\s+susfs_spoof_cmdline_or_bootconfig\s*\(', ext_decl))
+                  m_fn_body = re.search(r'\bvoid\s+susfs_spoof_cmdline_or_bootconfig\s*\([^)]*\)\s*\{([^}]*(?:\{[^}]*\}[^}]*)*)\}', susfs_c_txt)
+                  modifies_existing_buf = bool(m_fn_body and ("->buf" in m_fn_body.group(1) or "->count" in m_fn_body.group(1)))
+
                   ctxt = (
                       '#ifdef CONFIG_KSU_SUSFS\n'
                       '#include <linux/susfs_def.h>\n'
@@ -684,14 +689,30 @@ jobs:
                       f'{ext_decl}\n'
                       '#endif\n' + ctxt
                   )
-                  ctxt = re.sub(
-                      r'(static\s+int\s+cmdline_proc_show\s*\(\s*struct\s+seq_file\s*\*\s*m\s*,\s*void\s*\*\s*v\s*\)\s*\{)',
-                      r'\1\n#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\n\tif (!susfs_spoof_cmdline_or_bootconfig(m))\n\t\treturn 0;\n#endif',
-                      ctxt,
-                      count=1
-                  )
+                  if is_void_ret and modifies_existing_buf:
+                      ctxt = re.sub(
+                          r'(static\s+int\s+cmdline_proc_show\s*\(\s*struct\s+seq_file\s*\*\s*m\s*,\s*void\s*\*\s*v\s*\)\s*\{.*?)(\n\s*return\s+0\s*;)',
+                          r'\1\n#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\n\tsusfs_spoof_cmdline_or_bootconfig(m);\n#endif\2',
+                          ctxt,
+                          count=1,
+                          flags=re.S
+                      )
+                  elif is_void_ret:
+                      ctxt = re.sub(
+                          r'(static\s+int\s+cmdline_proc_show\s*\(\s*struct\s+seq_file\s*\*\s*m\s*,\s*void\s*\*\s*v\s*\)\s*\{)',
+                          r'\1\n#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\n\t{\n\t\tsize_t _susfs_prev_cnt = m->count;\n\t\tsusfs_spoof_cmdline_or_bootconfig(m);\n\t\tif (m->count > _susfs_prev_cnt)\n\t\t\treturn 0;\n\t}\n#endif',
+                          ctxt,
+                          count=1
+                      )
+                  else:
+                      ctxt = re.sub(
+                          r'(static\s+int\s+cmdline_proc_show\s*\(\s*struct\s+seq_file\s*\*\s*m\s*,\s*void\s*\*\s*v\s*\)\s*\{)',
+                          r'\1\n#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\n\tif (!susfs_spoof_cmdline_or_bootconfig(m))\n\t\treturn 0;\n#endif',
+                          ctxt,
+                          count=1
+                      )
                   cmd_c.write_text(ctxt)
-                  print("[PATCHED] Hook cmdline spoof dipasang ke fs/proc/cmdline.c")
+                  print(f"[PATCHED] Hook cmdline spoof dipasang ke fs/proc/cmdline.c (void={is_void_ret}, post_buf={modifies_existing_buf})")
 
           avc_c = ROOT / "security/selinux/avc.c"
           if avc_c.exists():
