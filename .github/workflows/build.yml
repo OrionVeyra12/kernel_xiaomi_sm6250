@@ -148,7 +148,7 @@ jobs:
           "$CLANG_BIN/clang" --version 2>&1 | tee -a logs/step.log
           "$CLANG_BIN/ld.lld" --version 2>&1 | tee -a logs/step.log
 
-      - name: Setup KernelSU-Next (legacy) + Native SUSFS v1.5.5 (kernel-4.14)
+      - name: Setup KernelSU-Next (legacy) + Native SUSFS v1.5.5 (v2.0.0 Supercall ABI)
         run: |
           mkdir -p logs
           set -o pipefail
@@ -537,7 +537,7 @@ jobs:
               ksu_kconfig.write_text(kc_txt)
               print(f"[PATCHED] Menu Kconfig SUSFS v1.5.5 ({len(susfs_configs)} opsi) ditambahkan ke drivers/kernelsu/Kconfig")
 
-          # 4F. Bridge lengkap v1.5.5 untuk sidex15/susfs4ksu-module Custom Settings
+          # 4F. Bridge lengkap v1.5.5 + kompatibilitas struct v2.0.0 supercall (ksu_susfs binary 20000)
           ksu_blob = "\n".join(p.read_text(errors="ignore") for p in (ROOT / "drivers/kernelsu").rglob("*.[ch]"))
 
           has_is_ksu_domain = bool(re.search(r'\bbool\s+is_ksu_domain\s*\(\s*void\s*\)', ksu_blob))
@@ -562,6 +562,7 @@ jobs:
 
           bridge_lines = [
               '#include <linux/kernel.h>',
+              '#include <linux/slab.h>',
               '#include <linux/string.h>',
               '#include <linux/types.h>',
               '#include <linux/cred.h>',
@@ -569,6 +570,11 @@ jobs:
               '#include <linux/uaccess.h>',
               '#include <linux/susfs_def.h>',
               '#include <linux/susfs.h>',
+              '',
+              'struct nezhav1_susfs_ver_abi {',
+              '\tchar text[16];',
+              '\tint err;',
+              '};',
               '',
               'static int nezhav1_sus_su_mode = 2;',
           ]
@@ -690,43 +696,50 @@ jobs:
           for cmd in cmds_v155:
               bridge_lines.append(f'#ifdef {cmd}')
               if cmd == "CMD_SUSFS_SHOW_VERSION":
-                  if is_func_defined_in(susfs_c_txt, "susfs_show_version"):
-                      bridge_lines.append(f'\tif (arg2 == {cmd}) {{\n{make_susfs_call("susfs_show_version", "arg3")}\n\t}}')
-                  else:
-                      bridge_lines.append(
-                          f'\tif (arg2 == {cmd}) {{\n'
-                          '\t\tchar ver[] = SUSFS_VERSION;\n'
-                          '\t\tif (copy_to_user((void __user *)arg3, ver, sizeof(ver)))\n'
-                          '\t\t\treturn -EFAULT;\n'
-                          '\t\treturn 0;\n\t}'
-                      )
+                  bridge_lines.append(
+                      f'\tif (arg2 == {cmd}) {{\n'
+                      '\t\tstruct nezhav1_susfs_ver_abi info;\n'
+                      '\t\tmemset(&info, 0, sizeof(info));\n'
+                      '\t\tstrlcpy(info.text, SUSFS_VERSION, sizeof(info.text));\n'
+                      '\t\tinfo.err = 0;\n'
+                      '\t\tif (copy_to_user((void __user *)arg3, &info, sizeof(info)))\n'
+                      '\t\t\treturn -EFAULT;\n'
+                      '\t\treturn 0;\n\t}'
+                  )
               elif cmd == "CMD_SUSFS_SHOW_ENABLED_FEATURES":
-                  if is_func_defined_in(susfs_c_txt, "susfs_show_enabled_features"):
-                      bridge_lines.append(f'\tif (arg2 == {cmd}) {{\n{make_susfs_call("susfs_show_enabled_features", "arg3")}\n\t}}')
-                  else:
-                      bridge_lines.append(
-                          f'\tif (arg2 == {cmd}) {{\n'
-                          '\t\tchar feat[2048] = "";\n'
-                          '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS\\n", sizeof(feat));'
-                      )
-                      for cfg in susfs_configs:
-                          bridge_lines.append(f'#ifdef {cfg}\n\t\tstrlcat(feat, "{cfg}\\n", sizeof(feat));\n#endif')
-                      bridge_lines.append(
-                          '\t\tif (copy_to_user((void __user *)arg3, feat, strlen(feat) + 1))\n'
-                          '\t\t\treturn -EFAULT;\n'
-                          '\t\treturn 0;\n\t}'
-                      )
+                  bridge_lines.append(
+                      f'\tif (arg2 == {cmd}) {{\n'
+                      '\t\tchar *feat = kzalloc(8200, GFP_KERNEL);\n'
+                      '\t\tint err_ok = 0;\n'
+                      '\t\tif (!feat)\n'
+                      '\t\t\treturn -ENOMEM;\n'
+                      '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS\\n", 2048);'
+                  )
+                  for cfg in susfs_configs:
+                      bridge_lines.append(f'#ifdef {cfg}\n\t\tstrlcat(feat, "{cfg}\\n", 2048);\n#endif')
+                  bridge_lines.append(
+                      '\t\tmemcpy(feat + 2048, &err_ok, sizeof(int));\n'
+                      '\t\tmemcpy(feat + 8192, &err_ok, sizeof(int));\n'
+                      '\t\tif (copy_to_user((void __user *)arg3, feat, 8196)) {\n'
+                      '\t\t\tif (copy_to_user((void __user *)arg3, feat, 2052)) {\n'
+                      '\t\t\t\tkfree(feat);\n'
+                      '\t\t\t\treturn -EFAULT;\n'
+                      '\t\t\t}\n'
+                      '\t\t}\n'
+                      '\t\tkfree(feat);\n'
+                      '\t\treturn 0;\n\t}'
+                  )
               elif cmd == "CMD_SUSFS_SHOW_VARIANT":
-                  if is_func_defined_in(susfs_c_txt, "susfs_show_variant"):
-                      bridge_lines.append(f'\tif (arg2 == {cmd}) {{\n{make_susfs_call("susfs_show_variant", "arg3")}\n\t}}')
-                  else:
-                      bridge_lines.append(
-                          f'\tif (arg2 == {cmd}) {{\n'
-                          '\t\tchar var[] = "KSU-NEXT";\n'
-                          '\t\tif (copy_to_user((void __user *)arg3, var, sizeof(var)))\n'
-                          '\t\t\treturn -EFAULT;\n'
-                          '\t\treturn 0;\n\t}'
-                      )
+                  bridge_lines.append(
+                      f'\tif (arg2 == {cmd}) {{\n'
+                      '\t\tstruct nezhav1_susfs_ver_abi info;\n'
+                      '\t\tmemset(&info, 0, sizeof(info));\n'
+                      '\t\tstrlcpy(info.text, "KSU-NEXT", sizeof(info.text));\n'
+                      '\t\tinfo.err = 0;\n'
+                      '\t\tif (copy_to_user((void __user *)arg3, &info, sizeof(info)))\n'
+                      '\t\t\treturn -EFAULT;\n'
+                      '\t\treturn 0;\n\t}'
+                  )
               elif cmd == "CMD_SUSFS_ENABLE_SUS_SU":
                   if is_func_defined_in(susfs_c_txt, "susfs_enable_sus_su"):
                       bridge_lines.append(f'\tif (arg2 == {cmd}) {{\n{make_susfs_call("susfs_enable_sus_su", "arg3")}\n\t}}')
@@ -780,7 +793,7 @@ jobs:
               '',
           ]
           (ROOT / "drivers/kernelsu/susfs_bridge.c").write_text("\n".join(bridge_lines))
-          print(f"[PATCHED] drivers/kernelsu/susfs_bridge.c dibuat ({len(cmds_v155)} command SUSFS v1.5.5)")
+          print(f"[PATCHED] drivers/kernelsu/susfs_bridge.c dibuat ({len(cmds_v155)} command SUSFS v1.5.5 + v2.0.0 ABI)")
 
           # Pastikan feature su_compat & kernel_umount aktif saat CONFIG_KPROBES=n
           for feat_file in [
@@ -874,7 +887,7 @@ jobs:
               if "NEZHAV1_KSU_414_COMPAT" not in txt:
                   cfile.write_text("/* NEZHAV1_KSU_414_COMPAT */\n" + compat_hdr + txt)
 
-          # 4G. Manual Hooks KernelSU-Next (legacy) + direct return sys_reboot (0xfee1dead & 0xDEADBEEF) & prctl
+          # 4G. Manual Hooks KernelSU-Next (legacy) + direct return sys_reboot (0xDEADBEEF/0xDEADBEEF, 0xCAFEBABE, 0xfee1dead)
           def inject_hook_after(path_str, extern_block, after_anchors, call_block, verify_sym):
               p = ROOT / path_str
               assert p.exists(), f"{path_str} tidak ditemukan!"
@@ -1109,7 +1122,7 @@ jobs:
                   lines.insert(ins, "\n/* NEZHAV1_SYS_EXTERN */\n#ifdef CONFIG_KSU\n" + "\n".join(sys_externs) + "\n#endif\n")
                   sys_p.write_text("".join(lines))
 
-          # 8. kernel/reboot.c (DIRECT RETURN untuk 0xfee1dead/0x28121969 DAN 0xDEADBEEF/0xCAFEBABE)
+          # 8. kernel/reboot.c (DIRECT RETURN untuk 0xDEADBEEF/0xDEADBEEF, 0xDEADBEEF/0xCAFEBABE, dan 0xfee1dead/0x28121969)
           inject_hook_before(
               "kernel/reboot.c",
               "/* NEZHAV1_REBOOT_EXTERN */\n"
@@ -1125,8 +1138,9 @@ jobs:
               ],
               "#ifdef CONFIG_KSU\n"
               "#ifdef CONFIG_KSU_SUSFS\n"
-              "\tif (((magic1 == 0xfee1dead && magic2 == 0x28121969) ||\n"
-              "\t     (magic1 == 0xDEADBEEF && magic2 == 0xCAFEBABE)) && cmd >= 0x55550 && cmd <= 0x600ff)\n"
+              "\tif (((magic1 == (int)0xfee1dead && magic2 == (int)0x28121969) ||\n"
+              "\t     (magic1 == (int)0xDEADBEEF && (magic2 == (int)0xDEADBEEF || magic2 == (int)0xCAFEBABE))) &&\n"
+              "\t    cmd >= 0x55550 && cmd <= 0x600ff)\n"
               "\t\treturn nezhav1_susfs_prctl(cmd, (unsigned long)arg, 0, 0);\n"
               "#endif\n"
               "\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"
@@ -1159,7 +1173,7 @@ jobs:
                   sel_hooks.write_text(sh_txt)
           EOF
 
-          echo "=== VERIFIKASI HOOK KSU-NEXT & DIRECT RETURN SUSFS v1.5.5 ==="
+          echo "=== VERIFIKASI HOOK KSU-NEXT & DIRECT RETURN SUSFS v1.5.5/v2.0.0 ==="
           grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|newfstat_ret|fstat64_ret|devpts|input_handle_event|setresuid|setuid|sys_reboot)\(|NEZHAV1_NNP_NOSUID_BYPASS|nezhav1_susfs_prctl\(|0xfee1dead|0xCAFEBABE" \
             fs/exec.c fs/open.c fs/read_write.c fs/stat.c drivers/input/input.c drivers/kernelsu/ kernel/sys.c kernel/reboot.c security/selinux/hooks.c
 
@@ -1211,7 +1225,7 @@ jobs:
               print("[SKIP] Anchor DT qcom,bus-control / qcom,idle-timeout tidak ditemukan")
           EOF
 
-      - name: Configure & Compile Kernel (Zyc SDClang 14.1.5 + WALT + SUSFS v1.5.5 + Touch Boost)
+      - name: Configure & Compile Kernel (Zyc SDClang 14.1.5 + WALT + SUSFS + OverlayFS)
         run: |
           mkdir -p logs
           set -eo pipefail
@@ -1299,6 +1313,9 @@ jobs:
             -e CONFIG_OVERLAY_FS \
             -e CONFIG_OVERLAY_FS_REDIRECT_DIR \
             -e CONFIG_OVERLAY_FS_INDEX \
+            -e CONFIG_BLK_DEV_LOOP \
+            --set-val CONFIG_BLK_DEV_LOOP_MIN_COUNT 32 \
+            -e CONFIG_EXT4_FS \
             -e CONFIG_SCHED_WALT \
             -e CONFIG_CPU_FREQ_GOV_SCHEDUTIL \
             -e CONFIG_CPU_BOOST \
@@ -1349,14 +1366,15 @@ jobs:
 
           echo "=== VERIFIKASI SEBELUM COMPILE ==="
           make "${MAKE_ARGS[@]}" -s kernelrelease || true
-          grep -E "CONFIG_LOCALVERSION|CONFIG_OVERLAY_FS|CONFIG_SCHED_WALT|CONFIG_HZ|CONFIG_LTO|CONFIG_KSU|CONFIG_PSTORE" out/.config || true
+          grep -E "CONFIG_LOCALVERSION|CONFIG_OVERLAY_FS|CONFIG_BLK_DEV_LOOP|CONFIG_SCHED_WALT|CONFIG_HZ|CONFIG_LTO|CONFIG_KSU|CONFIG_PSTORE" out/.config || true
+          grep -q "CONFIG_OVERLAY_FS=y" out/.config
 
           make -j$(nproc --all) "${MAKE_ARGS[@]}" \
             KCFLAGS="-Wno-unknown-warning-option -march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-unused-but-set-variable -Wno-unused-variable -Wno-unused-function -Wno-void-pointer-to-int-cast -Wno-typedef-redefinition -Wno-bitwise-instead-of-logical -Wno-deprecated-non-prototype -Wno-single-bit-bitfield-constant-conversion -Wno-strict-prototypes -Wno-declaration-after-statement -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion" \
             Image.gz dtbs 2>&1 | tee build.log
 
           gzip -dc out/kernel/config_data.gz > /tmp/config_data.txt
-          if ! grep -q "CONFIG_KSU_SUSFS=y" /tmp/config_data.txt; then
+          if ! grep -q "CONFIG_KSU_SUSFS=y" /tmp/config_data.txt || ! grep -q "CONFIG_OVERLAY_FS=y" /tmp/config_data.txt; then
             echo "[FIX] Menyinkronkan out/kernel/config_data.gz dengan out/.config..." | tee -a build.log
             gzip -n -f -9 -c out/.config > out/kernel/config_data.gz
             rm -f out/kernel/configs.o
@@ -1365,12 +1383,15 @@ jobs:
           fi
 
           echo "=== VERIFIKASI PASCA-COMPILE ==="
-          grep -E "CONFIG_(LTO_NONE|HZ|SCHED_WALT|OVERLAY_FS|KSU_SUSFS|PSTORE)" out/include/generated/autoconf.h || true
-          grep -E "CONFIG_(LTO_NONE|HZ=|SCHED_WALT|OVERLAY_FS|KSU_SUSFS|PSTORE)" /tmp/config_data.txt || true
+          grep -E "CONFIG_(LTO_NONE|HZ|SCHED_WALT|OVERLAY_FS|BLK_DEV_LOOP|KSU_SUSFS|PSTORE)" out/include/generated/autoconf.h || true
+          grep -E "CONFIG_(LTO_NONE|HZ=|SCHED_WALT|OVERLAY_FS|BLK_DEV_LOOP|KSU_SUSFS|PSTORE)" /tmp/config_data.txt || true
+          ls -lh out/fs/overlayfs/ || true
           cat out/include/generated/compile.h || true
 
           grep -q "#define CONFIG_HZ 300" out/include/generated/autoconf.h
           grep -q "CONFIG_HZ=300" /tmp/config_data.txt
+          grep -q "#define CONFIG_OVERLAY_FS 1" out/include/generated/autoconf.h
+          grep -q "CONFIG_OVERLAY_FS=y" /tmp/config_data.txt
           rm -f /tmp/config_data.txt
 
       - name: Separate Error, Error1, Error2 & Warning Logs (Outer Summary)
