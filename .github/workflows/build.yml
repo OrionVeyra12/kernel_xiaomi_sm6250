@@ -454,11 +454,19 @@ jobs:
           def has_susfs_sym(sym):
               return bool(re.search(rf'\b{re.escape(sym)}\s*\(', susfs_h_blob))
 
+          def is_func_defined_in(text_blob, sym):
+              return bool(re.search(
+                  rf'(?m)^[^\S\r\n]*(?:[a-zA-Z_][\w\s\*]*?)\b{re.escape(sym)}\s*\([^;{{}}]*\)\s*\{{',
+                  text_blob
+              ))
+
           def get_susfs_extern(sym, fallback_proto):
-              m = re.search(rf'(?m)^[^\S\r\n]*((?:bool|int|void|u32|u64)\s+{re.escape(sym)}\s*\([^)]*\))', susfs_c_txt)
+              m = re.search(rf'(?m)^[^\S\r\n]*((?:bool|int|void|u32|u64|struct\s+\w+\s*\*?)\s*{re.escape(sym)}\s*\([^;{{}}]*\))', susfs_h_blob)
               if m:
                   proto = re.sub(r'\s+', ' ', m.group(1).strip())
-                  return f"extern {proto};"
+                  if not proto.startswith("extern "):
+                      proto = "extern " + proto
+                  return proto + ";"
               return f"extern {fallback_proto};"
 
           # 4D. Deteksi otomatis seluruh field struct susfs_* pada task_struct dan struct mount
@@ -507,7 +515,52 @@ jobs:
                   mh_txt += "\nextern struct rw_semaphore namespace_sem;\n"
               mount_h.write_text(mh_txt)
 
-          # 4E. Ekspos namespace_sem, backport path_umount & susfs_init() di fs/namespace.c
+          # Ekstrak fungsi helper VFS dari patch susfs4ksu (untuk fs/namespace.c, dll.)
+          patch_blobs = []
+          for pf in sorted((ROOT / "susfs4ksu/kernel_patches").rglob("*.patch")):
+              patch_blobs.append(pf.read_text(errors="ignore"))
+          all_patches_txt = "\n".join(patch_blobs)
+
+          def extract_added_func_from_patch(func_name: str) -> str:
+              for sec in all_patches_txt.split("diff --git "):
+                  added_lines = [
+                      ln[1:] for ln in sec.splitlines()
+                      if ln.startswith("+") and not ln.startswith("+++")
+                  ]
+                  if not added_lines:
+                      continue
+                  added_txt = "\n".join(added_lines)
+                  m_fn = re.search(
+                      rf'(?m)^[^\S\r\n]*[^\n;{{}}]*\b{re.escape(func_name)}\s*\([^;{{}}]*\)\s*\{{',
+                      added_txt
+                  )
+                  if not m_fn:
+                      continue
+                  start_pos = m_fn.start()
+                  # Ikutkan #ifdef tepat di atas fungsi jika ada
+                  pre_lines = added_txt[:start_pos].splitlines()
+                  if pre_lines and re.match(r'^\s*#\s*if', pre_lines[-1]):
+                      start_pos -= len(pre_lines[-1]) + 1
+                  brace_depth = 0
+                  end_pos = None
+                  for pos in range(m_fn.end() - 1, len(added_txt)):
+                      ch = added_txt[pos]
+                      if ch == "{":
+                          brace_depth += 1
+                      elif ch == "}":
+                          brace_depth -= 1
+                          if brace_depth == 0:
+                              end_pos = pos + 1
+                              break
+                  if end_pos:
+                      snippet = added_txt[start_pos:end_pos]
+                      post_lines = added_txt[end_pos:].splitlines()
+                      if post_lines and re.match(r'^\s*#\s*endif\b', post_lines[0]):
+                          snippet += "\n" + post_lines[0]
+                      return snippet + "\n"
+              return ""
+
+          # 4E. Ekspos namespace_sem, backport path_umount, susfs_init(), & helper non_sus_mnt di fs/namespace.c
           ns_path = ROOT / "fs/namespace.c"
           if ns_path.exists():
               ns_txt = ns_path.read_text()
@@ -561,6 +614,67 @@ jobs:
                   assert m_umount, "Anchor umount tidak ditemukan di fs/namespace.c"
                   ns_txt = ns_txt[:m_umount.start()] + path_umount_fn + ns_txt[m_umount.start():]
                   print("[PATCHED] Backport path_umount ditambahkan ke fs/namespace.c")
+
+              # Tambahkan susfs_get_non_sus_mnt_id_from_mnt & susfs_get_non_sus_vfsmnt_from_vfsmnt
+              ns_extra_funcs = []
+              for ns_fn in ["susfs_get_non_sus_mnt_id_from_mnt", "susfs_get_non_sus_vfsmnt_from_vfsmnt"]:
+                  if is_func_defined_in(ns_txt, ns_fn):
+                      continue
+                  extracted = extract_added_func_from_patch(ns_fn)
+                  if extracted:
+                      ns_extra_funcs.append(extracted)
+                      print(f"[PATCHED] {ns_fn} diekstrak dari susfs4ksu patch ke fs/namespace.c")
+                  else:
+                      proto_decl = get_susfs_extern(ns_fn, "")
+                      if ns_fn == "susfs_get_non_sus_mnt_id_from_mnt":
+                          if "struct vfsmount" in proto_decl:
+                              ns_extra_funcs.append(
+                                  "#ifdef CONFIG_KSU_SUSFS\n"
+                                  "int susfs_get_non_sus_mnt_id_from_mnt(struct vfsmount *vfsmnt)\n"
+                                  "{\n"
+                                  "\tstruct mount *mnt;\n"
+                                  "\tif (!vfsmnt)\n"
+                                  "\t\treturn 0;\n"
+                                  "\tmnt = real_mount(vfsmnt);\n"
+                                  "\twhile (mnt && mnt->mnt_parent && mnt->mnt_parent != mnt && mnt->mnt_id >= 500000)\n"
+                                  "\t\tmnt = mnt->mnt_parent;\n"
+                                  "\treturn mnt ? mnt->mnt_id : 0;\n"
+                                  "}\n"
+                                  "#endif\n"
+                              )
+                          else:
+                              ns_extra_funcs.append(
+                                  "#ifdef CONFIG_KSU_SUSFS\n"
+                                  "int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt)\n"
+                                  "{\n"
+                                  "\tstruct mount *mnt = orig_mnt;\n"
+                                  "\tif (!mnt)\n"
+                                  "\t\treturn 0;\n"
+                                  "\twhile (mnt && mnt->mnt_parent && mnt->mnt_parent != mnt && mnt->mnt_id >= 500000)\n"
+                                  "\t\tmnt = mnt->mnt_parent;\n"
+                                  "\treturn mnt ? mnt->mnt_id : 0;\n"
+                                  "}\n"
+                                  "#endif\n"
+                              )
+                      elif ns_fn == "susfs_get_non_sus_vfsmnt_from_vfsmnt":
+                          ns_extra_funcs.append(
+                              "#ifdef CONFIG_KSU_SUSFS\n"
+                              "struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt)\n"
+                              "{\n"
+                              "\tstruct mount *mnt;\n"
+                              "\tif (!vfsmnt)\n"
+                              "\t\treturn NULL;\n"
+                              "\tmnt = real_mount(vfsmnt);\n"
+                              "\twhile (mnt && mnt->mnt_parent && mnt->mnt_parent != mnt && mnt->mnt_id >= 500000)\n"
+                              "\t\tmnt = mnt->mnt_parent;\n"
+                              "\treturn mnt ? &mnt->mnt : vfsmnt;\n"
+                              "}\n"
+                              "#endif\n"
+                          )
+                      print(f"[PATCHED] Fallback {ns_fn} ditambahkan ke fs/namespace.c")
+
+              if ns_extra_funcs:
+                  ns_txt += "\n" + "\n".join(ns_extra_funcs) + "\n"
               ns_path.write_text(ns_txt)
 
           internal_h = ROOT / "fs/internal.h"
@@ -574,6 +688,30 @@ jobs:
                       count=1
                   )
                   internal_h.write_text(ih_txt)
+
+          # Tambahkan statfs_by_dentry_wrapper & calculate_f_flags_wrapper ke fs/statfs.c
+          statfs_c = ROOT / "fs/statfs.c"
+          if statfs_c.exists():
+              sfs_txt = statfs_c.read_text()
+              sfs_add = []
+              if "statfs_by_dentry_wrapper" not in sfs_txt:
+                  sfs_add.append(
+                      "int statfs_by_dentry_wrapper(struct dentry *dentry, struct kstatfs *buf)\n"
+                      "{\n"
+                      "\treturn statfs_by_dentry(dentry, buf);\n"
+                      "}\n"
+                  )
+              if "calculate_f_flags_wrapper" not in sfs_txt:
+                  sfs_add.append(
+                      "int calculate_f_flags_wrapper(struct vfsmount *mnt)\n"
+                      "{\n"
+                      "\treturn calculate_f_flags(mnt);\n"
+                      "}\n"
+                  )
+              if sfs_add:
+                  sfs_txt += "\n#ifdef CONFIG_KSU_SUSFS\n" + "\n".join(sfs_add) + "#endif\n"
+                  statfs_c.write_text(sfs_txt)
+                  print("[PATCHED] statfs_by_dentry_wrapper & calculate_f_flags_wrapper ditambahkan ke fs/statfs.c")
 
           # 4F. Hook VFS, Procfs & SELinux SUSFS v2.2.0 yang terkalibrasi signature untuk Linux 4.14
           pns = ROOT / "fs/proc_namespace.c"
@@ -828,7 +966,8 @@ jobs:
               bridge_lines.append('extern void ksu_enable_sucompat(void);')
               bridge_lines.append('extern void ksu_disable_sucompat(void);')
 
-          if not has_susfs_sym("susfs_is_current_ksu_domain"):
+          # Selalu definisikan jembatan KSU-SUSFS (kecuali sudah didefinisikan di drivers/kernelsu/)
+          if not is_func_defined_in(ksu_blob, "susfs_is_current_ksu_domain"):
               bridge_lines += [
                   '',
                   'bool susfs_is_current_ksu_domain(void)',
@@ -841,7 +980,7 @@ jobs:
                   '}',
               ]
 
-          if not has_susfs_sym("susfs_is_current_zygote_domain"):
+          if not is_func_defined_in(ksu_blob, "susfs_is_current_zygote_domain"):
               bridge_lines += [
                   '',
                   'bool susfs_is_current_zygote_domain(void)',
@@ -854,7 +993,7 @@ jobs:
                   '}',
               ]
 
-          if not has_susfs_sym("ksu_try_umount"):
+          if not is_func_defined_in(ksu_blob, "ksu_try_umount"):
               bridge_lines += ['', 'void ksu_try_umount(uid_t uid)', '{']
               if has_try_umount_fn:
                   bridge_lines.append('\ttry_umount(uid);')
@@ -864,7 +1003,7 @@ jobs:
                   bridge_lines.append('\t(void)uid;')
               bridge_lines.append('}')
 
-          if not has_susfs_sym("susfs_try_umount_all"):
+          if not is_func_defined_in(ksu_blob, "susfs_try_umount_all"):
               bridge_lines += [
                   '',
                   'void susfs_try_umount_all(uid_t uid)',
@@ -872,11 +1011,11 @@ jobs:
                   '\tksu_try_umount(uid);',
                   '#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT',
               ]
-              if has_susfs_sym("susfs_try_umount"):
+              if is_func_defined_in(susfs_c_txt, "susfs_try_umount"):
                   bridge_lines.append('\tsusfs_try_umount(uid);')
               bridge_lines += ['#endif', '}']
 
-          if not has_susfs_sym("ksu_susfs_enable_sus_su"):
+          if not is_func_defined_in(ksu_blob, "ksu_susfs_enable_sus_su"):
               bridge_lines += ['', 'void ksu_susfs_enable_sus_su(void)', '{']
               if has_enable_sucompat:
                   bridge_lines.append('\tksu_enable_sucompat();')
@@ -884,7 +1023,7 @@ jobs:
                   bridge_lines.append('\tksu_su_compat_enabled = true;')
               bridge_lines.append('}')
 
-          if not has_susfs_sym("ksu_susfs_disable_sus_su"):
+          if not is_func_defined_in(ksu_blob, "ksu_susfs_disable_sus_su"):
               bridge_lines += ['', 'void ksu_susfs_disable_sus_su(void)', '{']
               if has_enable_sucompat:
                   bridge_lines.append('\tksu_disable_sucompat();')
@@ -923,7 +1062,7 @@ jobs:
           for cmd in cmds_v2:
               bridge_lines.append(f'#ifdef {cmd}')
               if cmd == "CMD_SUSFS_SHOW_VERSION":
-                  if has_susfs_sym("susfs_show_version"):
+                  if is_func_defined_in(susfs_c_txt, "susfs_show_version"):
                       bridge_lines.append(f'\tif (arg2 == {cmd}) {{\n{make_susfs_call("susfs_show_version", "arg3")}\n\t}}')
                   else:
                       bridge_lines.append(
@@ -934,7 +1073,7 @@ jobs:
                           '\t\treturn 0;\n\t}'
                       )
               elif cmd == "CMD_SUSFS_SHOW_ENABLED_FEATURES":
-                  if has_susfs_sym("susfs_show_enabled_features"):
+                  if is_func_defined_in(susfs_c_txt, "susfs_show_enabled_features"):
                       bridge_lines.append(f'\tif (arg2 == {cmd}) {{\n{make_susfs_call("susfs_show_enabled_features", "arg3")}\n\t}}')
                   else:
                       bridge_lines.append(
@@ -950,7 +1089,7 @@ jobs:
                           '\t\treturn 0;\n\t}'
                       )
               elif cmd == "CMD_SUSFS_SHOW_VARIANT":
-                  if has_susfs_sym("susfs_show_variant"):
+                  if is_func_defined_in(susfs_c_txt, "susfs_show_variant"):
                       bridge_lines.append(f'\tif (arg2 == {cmd}) {{\n{make_susfs_call("susfs_show_variant", "arg3")}\n\t}}')
                   else:
                       bridge_lines.append(
@@ -960,7 +1099,7 @@ jobs:
                           '\t\t\treturn -EFAULT;\n'
                           '\t\treturn 0;\n\t}'
                       )
-              elif cmd in cmd_map and has_susfs_sym(cmd_map[cmd]):
+              elif cmd in cmd_map and is_func_defined_in(susfs_c_txt, cmd_map[cmd]):
                   bridge_lines.append(f'\tif (arg2 == {cmd}) {{\n{make_susfs_call(cmd_map[cmd], "arg3")}\n\t}}')
               else:
                   bridge_lines.append(f'\tif (arg2 == {cmd}) {{ (void)arg3; return 0; }}')
@@ -1378,8 +1517,8 @@ jobs:
           EOF
 
           echo "=== VERIFIKASI SEMUA MANUAL HOOK KSU-NEXT & SUSFS v2.2.0 ==="
-          grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|newfstat_ret|fstat64_ret|devpts|input_handle_event|setresuid|setuid|sys_reboot)\(|NEZHAV1_NNP_NOSUID_BYPASS|nezhav1_susfs_prctl\(|susfs_init\(" \
-            fs/exec.c fs/open.c fs/read_write.c fs/stat.c fs/namespace.c fs/devpts/inode.c drivers/input/input.c drivers/kernelsu/ kernel/sys.c kernel/reboot.c security/selinux/hooks.c
+          grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|newfstat_ret|fstat64_ret|devpts|input_handle_event|setresuid|setuid|sys_reboot)\(|NEZHAV1_NNP_NOSUID_BYPASS|nezhav1_susfs_prctl\(|susfs_init\(|susfs_get_non_sus_mnt_id_from_mnt|statfs_by_dentry_wrapper" \
+            fs/exec.c fs/open.c fs/read_write.c fs/stat.c fs/statfs.c fs/namespace.c fs/devpts/inode.c drivers/input/input.c drivers/kernelsu/ kernel/sys.c kernel/reboot.c security/selinux/hooks.c
 
       - name: Patch Adreno 618 KGSL Defaults (Post-DT)
         run: |
