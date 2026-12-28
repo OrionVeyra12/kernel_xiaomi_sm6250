@@ -18,6 +18,7 @@ env:
   SUBARCH: arm64
   KBUILD_BUILD_USER: ZyraX
   KBUILD_BUILD_HOST: GitLab
+  TZ: Asia/Jakarta
 
 jobs:
   build:
