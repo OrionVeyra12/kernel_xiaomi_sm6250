@@ -242,17 +242,14 @@ jobs:
             cd ..
           fi
 
-          # Terapkan patch resmi 50_add_susfs_in_kernel-4.14.patch (toleran terhadap perbedaan minor CAF)
           PATCH_414=$(find susfs4ksu/kernel_patches -maxdepth 2 -name "*4.14*.patch" | head -n 1)
           if [ -n "$PATCH_414" ] && [ -f "$PATCH_414" ]; then
             echo "Menerapkan patch resmi: $PATCH_414" | tee -a logs/step.log
             patch -p1 --forward --fuzz=3 --no-backup-if-mismatch < "$PATCH_414" 2>&1 | tee -a logs/step.log || true
           fi
 
-          # Salin file inti fs/susfs.c & include/linux/susfs*.h secara bersih setelah patch
           cp -f susfs4ksu/kernel_patches/fs/susfs.c fs/susfs.c
           cp -f susfs4ksu/kernel_patches/include/linux/susfs*.h include/linux/
-          find . -name "*.rej" -o -name "*.orig" | tee -a logs/step.log
           find . -name "*.rej" -delete -o -name "*.orig" -delete
           grep -E "SUSFS_VERSION" include/linux/susfs*.h | tee -a logs/step.log || true
 
@@ -296,7 +293,7 @@ jobs:
               )
               fs_mk.write_text(fmk_txt)
 
-          # 4B. Pastikan field struct susfs_* ada di task_struct & struct mount jika belum ter-patch
+          # 4B. Pastikan field struct susfs_* ada di task_struct & struct mount
           susfs_struct_fields = sorted(set(re.findall(r'->(susfs_[a-zA-Z0-9_]+)\b', susfs_h_blob)))
 
           sched_h = ROOT / "include/linux/sched.h"
@@ -394,7 +391,6 @@ jobs:
                   )
                   internal_h.write_text(ih_txt)
 
-          # Pastikan susfs_init() dipanggil di late_initcall bila belum ada di mnt_init / susfs.c
           ns_now = ns_path.read_text() if ns_path.exists() else ""
           if "susfs_init()" not in ns_now and "susfs_init()" not in susfs_c_txt and has_susfs_sym("susfs_init"):
               susfs_c_txt += (
@@ -541,7 +537,7 @@ jobs:
               ksu_kconfig.write_text(kc_txt)
               print(f"[PATCHED] Menu Kconfig SUSFS v1.5.5 ({len(susfs_configs)} opsi) ditambahkan ke drivers/kernelsu/Kconfig")
 
-          # 4F. Bridge lengkap v1.5.5 untuk sidex15/susfs4ksu-module Custom Settings (sys_reboot 0xfee1dead/0x28121969 + prctl 0xdeadbeef)
+          # 4F. Bridge lengkap v1.5.5 untuk sidex15/susfs4ksu-module Custom Settings
           ksu_blob = "\n".join(p.read_text(errors="ignore") for p in (ROOT / "drivers/kernelsu").rglob("*.[ch]"))
 
           has_is_ksu_domain = bool(re.search(r'\bbool\s+is_ksu_domain\s*\(\s*void\s*\)', ksu_blob))
@@ -663,6 +659,7 @@ jobs:
               "CMD_SUSFS_ADD_SUS_PATH": "susfs_add_sus_path",
               "CMD_SUSFS_ADD_SUS_PATH_LOOP": "susfs_add_sus_path_loop",
               "CMD_SUSFS_ADD_SUS_MOUNT": "susfs_add_sus_mount",
+              "CMD_SUSFS_ADD_SUS_MAP": "susfs_add_sus_map",
               "CMD_SUSFS_HIDE_SUS_MNTS_FOR_ALL_PROCS": "susfs_set_hide_sus_mnts_for_all_procs",
               "CMD_SUSFS_UMOUNT_FOR_ZYGOTE_ISO_SERVICE": "susfs_set_umount_for_zygote_iso_service",
               "CMD_SUSFS_ADD_SUS_KSTAT": "susfs_add_sus_kstat",
@@ -769,7 +766,11 @@ jobs:
               elif cmd in cmd_map and is_func_defined_in(susfs_c_txt, cmd_map[cmd]):
                   bridge_lines.append(f'\tif (arg2 == {cmd}) {{\n{make_susfs_call(cmd_map[cmd], "arg3")}\n\t}}')
               else:
-                  bridge_lines.append(f'\tif (arg2 == {cmd}) {{ (void)arg3; return 0; }}')
+                  auto_fn = "susfs_" + cmd[len("CMD_SUSFS_"):].lower()
+                  if is_func_defined_in(susfs_c_txt, auto_fn):
+                      bridge_lines.append(f'\tif (arg2 == {cmd}) {{\n{make_susfs_call(auto_fn, "arg3")}\n\t}}')
+                  else:
+                      bridge_lines.append(f'\tif (arg2 == {cmd}) {{ (void)arg3; return 0; }}')
               bridge_lines.append('#endif')
 
           bridge_lines += [
@@ -780,28 +781,6 @@ jobs:
           ]
           (ROOT / "drivers/kernelsu/susfs_bridge.c").write_text("\n".join(bridge_lines))
           print(f"[PATCHED] drivers/kernelsu/susfs_bridge.c dibuat ({len(cmds_v155)} command SUSFS v1.5.5)")
-
-          # 4G. Sambungkan ksu_handle_sys_reboot dengan LINUX_REBOOT_MAGIC1 (0xfee1dead) & MAGIC2 (0x28121969)
-          for cfile in (ROOT / "drivers/kernelsu").rglob("*.c"):
-              if cfile.name == "susfs_bridge.c":
-                  continue
-              ctxt = cfile.read_text(errors="ignore")
-              m_reb = re.search(r'(int\s+ksu_handle_sys_reboot\s*\(([^)]*)\)\s*\{)', ctxt)
-              if m_reb and "nezhav1_susfs_prctl" not in ctxt:
-                  params = m_reb.group(2)
-                  arg_expr = "(arg && *arg) ? (unsigned long)(*arg) : 0" if "**arg" in params else "(unsigned long)arg"
-                  hook_reb = (
-                      m_reb.group(1) + "\n"
-                      "#ifdef CONFIG_KSU_SUSFS\n"
-                      "\tif (magic1 == 0xfee1dead && magic2 == 0x28121969 && cmd >= 0x55550 && cmd <= 0x555ff) {\n"
-                      "\t\textern int nezhav1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);\n"
-                      f"\t\treturn nezhav1_susfs_prctl(cmd, {arg_expr}, 0, 0);\n"
-                      "\t}\n"
-                      "#endif\n"
-                  )
-                  ctxt = ctxt[:m_reb.start()] + hook_reb + ctxt[m_reb.end():]
-                  cfile.write_text(ctxt)
-                  print(f"[PATCHED] Jalur sys_reboot (0xfee1dead/0x28121969) SUSFS v1.5.5 dipasang di {cfile}")
 
           # Pastikan feature su_compat & kernel_umount aktif saat CONFIG_KPROBES=n
           for feat_file in [
@@ -895,7 +874,7 @@ jobs:
               if "NEZHAV1_KSU_414_COMPAT" not in txt:
                   cfile.write_text("/* NEZHAV1_KSU_414_COMPAT */\n" + compat_hdr + txt)
 
-          # 4H. Manual Hooks KernelSU-Next (legacy) + prctl fallback di kernel/sys.c
+          # 4G. Manual Hooks KernelSU-Next (legacy) + direct return sys_reboot & prctl
           def inject_hook_after(path_str, extern_block, after_anchors, call_block, verify_sym):
               p = ROOT / path_str
               assert p.exists(), f"{path_str} tidak ditemukan!"
@@ -1130,18 +1109,25 @@ jobs:
                   lines.insert(ins, "\n/* NEZHAV1_SYS_EXTERN */\n#ifdef CONFIG_KSU\n" + "\n".join(sys_externs) + "\n#endif\n")
                   sys_p.write_text("".join(lines))
 
-          # 8. kernel/reboot.c
+          # 8. kernel/reboot.c (DIRECT RETURN untuk magic1/magic2 SUSFS agar tidak jatuh ke -EINVAL)
           inject_hook_before(
               "kernel/reboot.c",
               "/* NEZHAV1_REBOOT_EXTERN */\n"
               "#ifdef CONFIG_KSU\n"
               "extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n"
+              "#ifdef CONFIG_KSU_SUSFS\n"
+              "extern int nezhav1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);\n"
+              "#endif\n"
               "#endif",
               [
                   "\t/* We only trust the superuser with rebooting the system. */",
                   "\tif (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))"
               ],
               "#ifdef CONFIG_KSU\n"
+              "#ifdef CONFIG_KSU_SUSFS\n"
+              "\tif (magic1 == 0xfee1dead && magic2 == 0x28121969 && cmd >= 0x55550 && cmd <= 0x555ff)\n"
+              "\t\treturn nezhav1_susfs_prctl(cmd, (unsigned long)arg, 0, 0);\n"
+              "#endif\n"
               "\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"
               "#endif",
               "ksu_handle_sys_reboot"
@@ -1172,7 +1158,7 @@ jobs:
                   sel_hooks.write_text(sh_txt)
           EOF
 
-          echo "=== VERIFIKASI HOOK KSU-NEXT & SUSFS v1.5.5 ==="
+          echo "=== VERIFIKASI HOOK KSU-NEXT & DIRECT RETURN SUSFS v1.5.5 ==="
           grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|newfstat_ret|fstat64_ret|devpts|input_handle_event|setresuid|setuid|sys_reboot)\(|NEZHAV1_NNP_NOSUID_BYPASS|nezhav1_susfs_prctl\(|0xfee1dead" \
             fs/exec.c fs/open.c fs/read_write.c fs/stat.c drivers/input/input.c drivers/kernelsu/ kernel/sys.c kernel/reboot.c security/selinux/hooks.c
 
@@ -1349,7 +1335,6 @@ jobs:
             -d CONFIG_PSTORE_FTRACE \
             -e CONFIG_BUILD_ARM64_DT_OVERLAY
 
-          # Aktifkan seluruh flag CONFIG_KSU_SUSFS_* dari header SUSFS v1.5.5
           for opt in $(grep -oE 'CONFIG_KSU_SUSFS_[A-Z0-9_]+' include/linux/susfs*.h fs/susfs.c | sort -u); do
             ./scripts/config --file out/.config -e "$opt"
           done
@@ -1464,7 +1449,6 @@ jobs:
           rm -f AnyKernel3/*.img AnyKernel3/dtbo
           cp -f out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
 
-          # Pertahankan AnyKernel3/dtb bawaan repo jika sudah ada; jika belum, gunakan *atoll*.dtb
           if [ ! -s "AnyKernel3/dtb" ]; then
             ATOLL_DTBS=$(find out/arch/arm64/boot/dts/qcom -name "*atoll*.dtb" | sort)
             if [ -n "$ATOLL_DTBS" ]; then
