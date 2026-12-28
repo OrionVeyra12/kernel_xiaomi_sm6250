@@ -47,9 +47,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ env.DEVICE }}-sdclang14-walt-thinlto-susfsv220-${{ github.sha }}
+          key: ccache-${{ env.DEVICE }}-sdclang14-walt-susfsv220-nolto-${{ github.sha }}
           restore-keys: |
-            ccache-${{ env.DEVICE }}-sdclang14-walt-thinlto-susfsv220-
+            ccache-${{ env.DEVICE }}-sdclang14-walt-susfsv220-nolto-
 
       - name: Setup Zyc SDClang 14.1.5 Toolchain
         run: |
@@ -377,7 +377,7 @@ jobs:
                       hp.write_text(htxt_new)
                       print(f"[PATCHED] susfs_414_compat.h disuntikkan ke {hdr_name}")
 
-          # 4C. Sesuaikan fs/susfs.c dari 5.10 ke Linux 4.14.357 (termasuk fsnotify handle_event)
+          # 4C. Sesuaikan fs/susfs.c dari 5.10 ke Linux 4.14.357 (termasuk late_initcall untuk susfs_init)
           susfs_c = ROOT / "fs/susfs.c"
           sc_txt = susfs_c.read_text(errors="ignore")
           if "susfs_414_compat.h" not in sc_txt:
@@ -443,6 +443,22 @@ jobs:
                   print(f"[PATCHED] fsnotify_ops.handle_inode_event ({orig_handler}) dijembatani ke handle_event 4.14")
 
           sc_txt = sc_txt.replace('#include "../fs/mount.h"', '#include "mount.h"')
+
+          # Panggil susfs_init() via late_initcall agar ramoops, workqueue, sysfs & procfs sudah aktif
+          if re.search(r'\bsusfs_init\s*\(', sc_txt) and "nezhav1_susfs_late_init" not in sc_txt:
+              sc_txt += (
+                  "\n#include <linux/init.h>\n"
+                  "#ifdef CONFIG_KSU_SUSFS\n"
+                  "static int __init nezhav1_susfs_late_init(void)\n"
+                  "{\n"
+                  "\tsusfs_init();\n"
+                  "\treturn 0;\n"
+                  "}\n"
+                  "late_initcall(nezhav1_susfs_late_init);\n"
+                  "#endif\n"
+              )
+              print("[PATCHED] late_initcall(nezhav1_susfs_late_init) ditambahkan ke fs/susfs.c")
+
           susfs_c.write_text(sc_txt)
           print("[PATCHED] fs/susfs.c disesuaikan ke Linux 4.14.357")
 
@@ -515,7 +531,7 @@ jobs:
                   mh_txt += "\nextern struct rw_semaphore namespace_sem;\n"
               mount_h.write_text(mh_txt)
 
-          # Ekstrak fungsi helper VFS dari patch susfs4ksu (untuk fs/namespace.c, dll.)
+          # Ekstrak fungsi helper VFS dari patch susfs4ksu
           patch_blobs = []
           for pf in sorted((ROOT / "susfs4ksu/kernel_patches").rglob("*.patch")):
               patch_blobs.append(pf.read_text(errors="ignore"))
@@ -537,7 +553,6 @@ jobs:
                   if not m_fn:
                       continue
                   start_pos = m_fn.start()
-                  # Ikutkan #ifdef tepat di atas fungsi jika ada
                   pre_lines = added_txt[:start_pos].splitlines()
                   if pre_lines and re.match(r'^\s*#\s*if', pre_lines[-1]):
                       start_pos -= len(pre_lines[-1]) + 1
@@ -560,7 +575,7 @@ jobs:
                       return snippet + "\n"
               return ""
 
-          # 4E. Ekspos namespace_sem, backport path_umount, susfs_init(), & helper non_sus_mnt di fs/namespace.c
+          # 4E. Ekspos namespace_sem, backport path_umount & helper non_sus_mnt di fs/namespace.c (TANPA susfs_init di mnt_init)
           ns_path = ROOT / "fs/namespace.c"
           if ns_path.exists():
               ns_txt = ns_path.read_text()
@@ -573,13 +588,6 @@ jobs:
                   ns_txt = re.sub(
                       r'(#include\s+"internal\.h")',
                       r'\1\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#include <linux/susfs.h>\n#endif',
-                      ns_txt,
-                      count=1
-                  )
-              if "susfs_init();" not in ns_txt and has_susfs_sym("susfs_init"):
-                  ns_txt = re.sub(
-                      r'(void\s+__init\s+mnt_init\s*\(\s*void\s*\)\s*\{)',
-                      r'\1\n#ifdef CONFIG_KSU_SUSFS\n\tsusfs_init();\n#endif',
                       ns_txt,
                       count=1
                   )
@@ -615,7 +623,6 @@ jobs:
                   ns_txt = ns_txt[:m_umount.start()] + path_umount_fn + ns_txt[m_umount.start():]
                   print("[PATCHED] Backport path_umount ditambahkan ke fs/namespace.c")
 
-              # Tambahkan susfs_get_non_sus_mnt_id_from_mnt & susfs_get_non_sus_vfsmnt_from_vfsmnt
               ns_extra_funcs = []
               for ns_fn in ["susfs_get_non_sus_mnt_id_from_mnt", "susfs_get_non_sus_vfsmnt_from_vfsmnt"]:
                   if is_func_defined_in(ns_txt, ns_fn):
@@ -966,7 +973,6 @@ jobs:
               bridge_lines.append('extern void ksu_enable_sucompat(void);')
               bridge_lines.append('extern void ksu_disable_sucompat(void);')
 
-          # Selalu definisikan jembatan KSU-SUSFS (kecuali sudah didefinisikan di drivers/kernelsu/)
           if not is_func_defined_in(ksu_blob, "susfs_is_current_ksu_domain"):
               bridge_lines += [
                   '',
@@ -1517,8 +1523,8 @@ jobs:
           EOF
 
           echo "=== VERIFIKASI SEMUA MANUAL HOOK KSU-NEXT & SUSFS v2.2.0 ==="
-          grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|newfstat_ret|fstat64_ret|devpts|input_handle_event|setresuid|setuid|sys_reboot)\(|NEZHAV1_NNP_NOSUID_BYPASS|nezhav1_susfs_prctl\(|susfs_init\(|susfs_get_non_sus_mnt_id_from_mnt|statfs_by_dentry_wrapper" \
-            fs/exec.c fs/open.c fs/read_write.c fs/stat.c fs/statfs.c fs/namespace.c fs/devpts/inode.c drivers/input/input.c drivers/kernelsu/ kernel/sys.c kernel/reboot.c security/selinux/hooks.c
+          grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|newfstat_ret|fstat64_ret|devpts|input_handle_event|setresuid|setuid|sys_reboot)\(|NEZHAV1_NNP_NOSUID_BYPASS|nezhav1_susfs_prctl\(|nezhav1_susfs_late_init|susfs_get_non_sus_mnt_id_from_mnt|statfs_by_dentry_wrapper" \
+            fs/exec.c fs/open.c fs/read_write.c fs/stat.c fs/statfs.c fs/namespace.c fs/susfs.c fs/devpts/inode.c drivers/input/input.c drivers/kernelsu/ kernel/sys.c kernel/reboot.c security/selinux/hooks.c
 
       - name: Patch Adreno 618 KGSL Defaults (Post-DT)
         run: |
@@ -1568,7 +1574,7 @@ jobs:
               print("[SKIP] Anchor DT qcom,bus-control / qcom,idle-timeout tidak ditemukan")
           EOF
 
-      - name: Configure & Compile Kernel (Zyc SDClang 14.1.5 + WALT + ThinLTO + SUSFS v2.2.0 + Touch Boost)
+      - name: Configure & Compile Kernel (Zyc SDClang 14.1.5 + WALT + SUSFS v2.2.0 + Touch Boost)
         run: |
           mkdir -p logs
           set -eo pipefail
@@ -1600,48 +1606,6 @@ jobs:
               hz_txt = re.sub(r'(\bdefault\s+HZ_)(?:100|250|1000)\b', r'\g<1>300', hz_txt)
               khz.write_text(hz_txt)
               print("[PATCHED] Default timer frequency dikunci ke HZ_300 di kernel/Kconfig.hz")
-
-          # 3. Pastikan arch/arm64/Kconfig selalu memilih ARCH_SUPPORTS_LTO_CLANG & ARCH_SUPPORTS_THINLTO
-          arm_kc = Path("arch/arm64/Kconfig")
-          if arm_kc.exists():
-              ak_txt = arm_kc.read_text()
-              if "ARCH_SUPPORTS_LTO_CLANG" not in ak_txt:
-                  ak_txt = ak_txt.replace(
-                      "config ARM64\n",
-                      "config ARM64\n\tselect ARCH_SUPPORTS_LTO_CLANG\n",
-                      1
-                  )
-                  arm_kc.write_text(ak_txt)
-                  print("[PATCHED] select ARCH_SUPPORTS_LTO_CLANG ditambahkan ke arch/arm64/Kconfig")
-
-          # 4. Kunci default LTO_CLANG & THINLTO di init/Kconfig & arch/Kconfig
-          kconfig_blob = ""
-          for kc_path in [Path("init/Kconfig"), Path("arch/Kconfig")]:
-              if kc_path.exists():
-                  kconfig_blob += kc_path.read_text()
-
-          if "config ARCH_SUPPORTS_THINLTO" in kconfig_blob and arm_kc.exists():
-              ak_txt = arm_kc.read_text()
-              if "ARCH_SUPPORTS_THINLTO" not in ak_txt:
-                  ak_txt = ak_txt.replace(
-                      "config ARM64\n",
-                      "config ARM64\n\tselect ARCH_SUPPORTS_THINLTO\n",
-                      1
-                  )
-                  arm_kc.write_text(ak_txt)
-
-          for kc_path in [Path("init/Kconfig"), Path("arch/Kconfig")]:
-              if kc_path.exists():
-                  txt = kc_path.read_text()
-                  txt = txt.replace("default LTO_NONE", "default LTO_CLANG")
-                  txt = txt.replace("default LTO_CLANG_FULL", "default LTO_CLANG_THIN")
-                  txt = re.sub(
-                      r'(config THINLTO\s+bool\s+"[^"]+"\s*\n)(?!\s*default\b)',
-                      r'\1\tdefault y\n',
-                      txt
-                  )
-                  kc_path.write_text(txt)
-          print("[PATCHED] Default LTO_CLANG & THINLTO dikunci di Kconfig")
           EOF
 
           if [ -f "arch/arm64/configs/miatoll_defconfig" ]; then
@@ -1686,6 +1650,7 @@ jobs:
           ./scripts/config --file out/.config \
             --set-str CONFIG_LOCALVERSION "-${KERNEL_NAME}" \
             --set-val CONFIG_FRAME_WARN 4096 \
+            --set-val CONFIG_PANIC_TIMEOUT 3 \
             -d CONFIG_LOCALVERSION_AUTO \
             -d CONFIG_WERROR \
             -d CONFIG_MODVERSIONS \
@@ -1708,11 +1673,11 @@ jobs:
             -e CONFIG_HZ_300 \
             -d CONFIG_HZ_100 \
             -d CONFIG_HZ_250 \
-            -d CONFIG_LTO_NONE \
-            -e CONFIG_LTO \
-            -e CONFIG_LTO_CLANG \
-            -e CONFIG_THINLTO \
-            -e CONFIG_LTO_CLANG_THIN \
+            -e CONFIG_LTO_NONE \
+            -d CONFIG_LTO \
+            -d CONFIG_LTO_CLANG \
+            -d CONFIG_THINLTO \
+            -d CONFIG_LTO_CLANG_THIN \
             -d CONFIG_LTO_CLANG_FULL \
             -d CONFIG_LTO_GCC \
             -d CONFIG_CFI_CLANG \
@@ -1734,6 +1699,8 @@ jobs:
             -e CONFIG_PSTORE \
             -e CONFIG_PSTORE_RAM \
             -e CONFIG_PSTORE_CONSOLE \
+            -e CONFIG_PSTORE_PMSG \
+            -d CONFIG_PSTORE_FTRACE \
             -e CONFIG_BUILD_ARM64_DT_OVERLAY
 
           # Aktifkan semua flag CONFIG_KSU_SUSFS_* dari header SUSFS v2.2.0
@@ -1750,14 +1717,14 @@ jobs:
 
           echo "=== VERIFIKASI SEBELUM COMPILE ==="
           make "${MAKE_ARGS[@]}" -s kernelrelease || true
-          grep -E "CONFIG_LOCALVERSION|CONFIG_OVERLAY_FS|CONFIG_SCHED_WALT|CONFIG_HZ|CONFIG_LTO|CONFIG_THINLTO|CONFIG_KSU" out/.config || true
+          grep -E "CONFIG_LOCALVERSION|CONFIG_OVERLAY_FS|CONFIG_SCHED_WALT|CONFIG_HZ|CONFIG_LTO|CONFIG_KSU|CONFIG_PSTORE" out/.config || true
 
           make -j$(nproc --all) "${MAKE_ARGS[@]}" \
             KCFLAGS="-Wno-unknown-warning-option -march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-unused-but-set-variable -Wno-unused-variable -Wno-unused-function -Wno-void-pointer-to-int-cast -Wno-typedef-redefinition -Wno-bitwise-instead-of-logical -Wno-deprecated-non-prototype -Wno-single-bit-bitfield-constant-conversion -Wno-strict-prototypes -Wno-declaration-after-statement -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion" \
             Image.gz dtbs 2>&1 | tee build.log
 
           gzip -dc out/kernel/config_data.gz > /tmp/config_data.txt
-          if ! grep -q "CONFIG_THINLTO=y" /tmp/config_data.txt; then
+          if ! grep -q "CONFIG_KSU_SUSFS=y" /tmp/config_data.txt; then
             echo "[FIX] Menyinkronkan out/kernel/config_data.gz dengan out/.config..." | tee -a build.log
             gzip -n -f -9 -c out/.config > out/kernel/config_data.gz
             rm -f out/kernel/configs.o
@@ -1766,13 +1733,11 @@ jobs:
           fi
 
           echo "=== VERIFIKASI PASCA-COMPILE (autoconf.h, config_data.gz & compile.h) ==="
-          grep -E "CONFIG_(THINLTO|LTO_CLANG|LTO_NONE|HZ|SCHED_WALT|OVERLAY_FS|KSU_SUSFS)" out/include/generated/autoconf.h || true
-          grep -E "CONFIG_(THINLTO|LTO_CLANG|LTO_NONE|HZ=|SCHED_WALT|OVERLAY_FS|KSU_SUSFS)" /tmp/config_data.txt || true
+          grep -E "CONFIG_(LTO_NONE|HZ|SCHED_WALT|OVERLAY_FS|KSU_SUSFS|PSTORE)" out/include/generated/autoconf.h || true
+          grep -E "CONFIG_(LTO_NONE|HZ=|SCHED_WALT|OVERLAY_FS|KSU_SUSFS|PSTORE)" /tmp/config_data.txt || true
           cat out/include/generated/compile.h || true
 
-          grep -q "#define CONFIG_THINLTO 1" out/include/generated/autoconf.h
           grep -q "#define CONFIG_HZ 300" out/include/generated/autoconf.h
-          grep -q "CONFIG_THINLTO=y" /tmp/config_data.txt
           grep -q "CONFIG_HZ=300" /tmp/config_data.txt
           rm -f /tmp/config_data.txt
 
@@ -1905,7 +1870,7 @@ jobs:
           ls -lh AnyKernel3/
 
           TIMESTAMP=$(TZ=Asia/Jakarta date +"%Y%m%d-%H%M")
-          ZIP_NAME="${KERNEL_NAME}-${DEVICE}-WALT-ThinLTO-SUSFSv2.2.0-SD14-${TIMESTAMP}.zip"
+          ZIP_NAME="${KERNEL_NAME}-${DEVICE}-WALT-SUSFSv2.2.0-SD14-${TIMESTAMP}.zip"
           cd AnyKernel3
           zip -r9 "../${ZIP_NAME}" . -x ".git*" "README.md" "*placeholder"
           cd ..
