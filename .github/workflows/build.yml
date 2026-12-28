@@ -874,7 +874,7 @@ jobs:
               if "NEZHAV1_KSU_414_COMPAT" not in txt:
                   cfile.write_text("/* NEZHAV1_KSU_414_COMPAT */\n" + compat_hdr + txt)
 
-          # 4G. Manual Hooks KernelSU-Next (legacy) + direct return sys_reboot & prctl
+          # 4G. Manual Hooks KernelSU-Next (legacy) + direct return sys_reboot (0xfee1dead & 0xDEADBEEF) & prctl
           def inject_hook_after(path_str, extern_block, after_anchors, call_block, verify_sym):
               p = ROOT / path_str
               assert p.exists(), f"{path_str} tidak ditemukan!"
@@ -1093,7 +1093,7 @@ jobs:
                   if m_prctl_sec:
                       prctl_hook = (
                           "\n#ifdef CONFIG_KSU_SUSFS\n"
-                          "\tif (option == 0xDEADBEEF && arg2 >= 0x55550 && arg2 <= 0x555ff)\n"
+                          "\tif (option == 0xDEADBEEF && arg2 >= 0x55550 && arg2 <= 0x600ff)\n"
                           "\t\treturn nezhav1_susfs_prctl(arg2, arg3, arg4, arg5);\n"
                           "#endif"
                       )
@@ -1109,7 +1109,7 @@ jobs:
                   lines.insert(ins, "\n/* NEZHAV1_SYS_EXTERN */\n#ifdef CONFIG_KSU\n" + "\n".join(sys_externs) + "\n#endif\n")
                   sys_p.write_text("".join(lines))
 
-          # 8. kernel/reboot.c (DIRECT RETURN untuk magic1/magic2 SUSFS agar tidak jatuh ke -EINVAL)
+          # 8. kernel/reboot.c (DIRECT RETURN untuk 0xfee1dead/0x28121969 DAN 0xDEADBEEF/0xCAFEBABE)
           inject_hook_before(
               "kernel/reboot.c",
               "/* NEZHAV1_REBOOT_EXTERN */\n"
@@ -1125,7 +1125,8 @@ jobs:
               ],
               "#ifdef CONFIG_KSU\n"
               "#ifdef CONFIG_KSU_SUSFS\n"
-              "\tif (magic1 == 0xfee1dead && magic2 == 0x28121969 && cmd >= 0x55550 && cmd <= 0x555ff)\n"
+              "\tif (((magic1 == 0xfee1dead && magic2 == 0x28121969) ||\n"
+              "\t     (magic1 == 0xDEADBEEF && magic2 == 0xCAFEBABE)) && cmd >= 0x55550 && cmd <= 0x600ff)\n"
               "\t\treturn nezhav1_susfs_prctl(cmd, (unsigned long)arg, 0, 0);\n"
               "#endif\n"
               "\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"
@@ -1159,7 +1160,7 @@ jobs:
           EOF
 
           echo "=== VERIFIKASI HOOK KSU-NEXT & DIRECT RETURN SUSFS v1.5.5 ==="
-          grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|newfstat_ret|fstat64_ret|devpts|input_handle_event|setresuid|setuid|sys_reboot)\(|NEZHAV1_NNP_NOSUID_BYPASS|nezhav1_susfs_prctl\(|0xfee1dead" \
+          grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|newfstat_ret|fstat64_ret|devpts|input_handle_event|setresuid|setuid|sys_reboot)\(|NEZHAV1_NNP_NOSUID_BYPASS|nezhav1_susfs_prctl\(|0xfee1dead|0xCAFEBABE" \
             fs/exec.c fs/open.c fs/read_write.c fs/stat.c drivers/input/input.c drivers/kernelsu/ kernel/sys.c kernel/reboot.c security/selinux/hooks.c
 
       - name: Patch Adreno 618 KGSL Defaults (Post-DT)
