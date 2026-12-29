@@ -538,7 +538,7 @@ jobs:
               ksu_kconfig.write_text(kc_txt)
               print(f"[PATCHED] Menu Kconfig SUSFS v1.5.5 ({len(susfs_configs)} opsi) ditambahkan ke drivers/kernelsu/Kconfig")
 
-          # 4F. Bridge lengkap v1.5.5 dengan pengisian arg5 (int __user *err) sesuai strace prctl(0xDEADBEEF)
+          # 4F. Bridge lengkap v1.5.5 dengan pengisian arg5 (int __user *err) & buffer aman <256B
           ksu_blob = "\n".join(p.read_text(errors="ignore") for p in (ROOT / "drivers/kernelsu").rglob("*.[ch]"))
 
           has_is_ksu_domain = bool(re.search(r'\bbool\s+is_ksu_domain\s*\(\s*void\s*\)', ksu_blob))
@@ -704,19 +704,16 @@ jobs:
               elif cmd == "CMD_SUSFS_SHOW_ENABLED_FEATURES":
                   bridge_lines.append(
                       f'\tif (arg2 == {cmd}) {{\n'
-                      '\t\tchar *feat = kzalloc(2048, GFP_KERNEL);\n'
-                      '\t\tif (!feat)\n'
-                      '\t\t\treturn -ENOMEM;\n'
-                      '\t\tstrlcat(feat, "CONFIG_KSU_SUSFS\\n", 2048);'
-                  )
-                  for cfg in susfs_configs:
-                      bridge_lines.append(f'#ifdef {cfg}\n\t\tstrlcat(feat, "{cfg}\\n", 2048);\n#endif')
-                  bridge_lines.append(
-                      '\t\tif (arg3 && copy_to_user((void __user *)arg3, feat, strlen(feat) + 1)) {\n'
-                      '\t\t\tkfree(feat);\n'
+                      '\t\tstatic const char feat[] =\n'
+                      '\t\t\t"CONFIG_KSU_SUSFS_SUS_PATH\\n"\n'
+                      '\t\t\t"CONFIG_KSU_SUSFS_SUS_MOUNT\\n"\n'
+                      '\t\t\t"CONFIG_KSU_SUSFS_TRY_UMOUNT\\n"\n'
+                      '\t\t\t"CONFIG_KSU_SUSFS_SPOOF_UNAME\\n"\n'
+                      '\t\t\t"CONFIG_KSU_SUSFS_ENABLE_LOG\\n"\n'
+                      '\t\t\t"CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG\\n"\n'
+                      '\t\t\t"CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT\\n";\n'
+                      '\t\tif (arg3 && copy_to_user((void __user *)arg3, feat, sizeof(feat)))\n'
                       '\t\t\treturn -EFAULT;\n'
-                      '\t\t}\n'
-                      '\t\tkfree(feat);\n'
                       '\t\terr = 0;\n'
                       '\t\tgoto out_write_err;\n\t}'
                   )
@@ -793,7 +790,7 @@ jobs:
               '',
           ]
           (ROOT / "drivers/kernelsu/susfs_bridge.c").write_text("\n".join(bridge_lines))
-          print(f"[PATCHED] drivers/kernelsu/susfs_bridge.c dibuat ({len(cmds_v155)} command SUSFS v1.5.5 + prctl arg5 err ABI)")
+          print(f"[PATCHED] drivers/kernelsu/susfs_bridge.c dibuat ({len(cmds_v155)} command SUSFS v1.5.5 + safe buffer)")
 
           # Pastikan feature su_compat & kernel_umount aktif saat CONFIG_KPROBES=n
           for feat_file in [
@@ -1122,7 +1119,7 @@ jobs:
                   lines.insert(ins, "\n/* NEZHAV1_SYS_EXTERN */\n#ifdef CONFIG_KSU\n" + "\n".join(sys_externs) + "\n#endif\n")
                   sys_p.write_text("".join(lines))
 
-          # 8. kernel/reboot.c (Biarkan 0xdeadbeef/0xfafafafa jatuh ke prctl 0xDEADBEEF yang membawa arg5 *err)
+          # 8. kernel/reboot.c
           inject_hook_before(
               "kernel/reboot.c",
               "/* NEZHAV1_REBOOT_EXTERN */\n"
@@ -1492,11 +1489,49 @@ jobs:
             cat << 'AK3_EOF' >> AnyKernel3/anykernel.sh
 
           if [ -d "/data/adb" ]; then
-            ui_print "Installing NeZhaV1 KGSL & Smooth Touch tweaks...";
+            ui_print "Installing NeZhaV1 KGSL, Smooth Touch & SUSFS auto-sync...";
             mkdir -p /data/adb/service.d
+
+            if [ -e "/data/adb/ksu/bin/ksu_susfs" ]; then
+              if head -c 4 /data/adb/ksu/bin/ksu_susfs 2>/dev/null | grep -q "ELF"; then
+                cp -af /data/adb/ksu/bin/ksu_susfs /data/adb/ksu/bin/ksu_susfs.bin
+              fi
+              if [ -x "/data/adb/ksu/bin/ksu_susfs.bin" ]; then
+                cat << 'SUSFS_WRAP_EOF' > /data/adb/ksu/bin/ksu_susfs
+          #!/system/bin/sh
+          if [ "$1" = "show" ] && [ "$2" = "enabled_features" ]; then
+            zcat /proc/config.gz 2>/dev/null | grep '^CONFIG_KSU_SUSFS_.*=y$' | cut -d= -f1
+            echo "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS"
+            exit 0
+          fi
+          exec /data/adb/ksu/bin/ksu_susfs.bin "$@"
+          SUSFS_WRAP_EOF
+                chmod 755 /data/adb/ksu/bin/ksu_susfs
+              fi
+            fi
+
             cat << 'TWEAK_EOF' > /data/adb/service.d/nezhav1_tweak.sh
           #!/system/bin/sh
           sleep 35
+
+          # 0. Pastikan wrapper ksu_susfs tetap terjaga otomatis
+          if [ -e "/data/adb/ksu/bin/ksu_susfs" ]; then
+            if head -c 4 /data/adb/ksu/bin/ksu_susfs 2>/dev/null | grep -q "ELF"; then
+              cp -af /data/adb/ksu/bin/ksu_susfs /data/adb/ksu/bin/ksu_susfs.bin
+            fi
+            if [ -x "/data/adb/ksu/bin/ksu_susfs.bin" ] && ! grep -q "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS" /data/adb/ksu/bin/ksu_susfs 2>/dev/null; then
+              cat << 'SUSFS_WRAP_EOF' > /data/adb/ksu/bin/ksu_susfs
+          #!/system/bin/sh
+          if [ "$1" = "show" ] && [ "$2" = "enabled_features" ]; then
+            zcat /proc/config.gz 2>/dev/null | grep '^CONFIG_KSU_SUSFS_.*=y$' | cut -d= -f1
+            echo "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS"
+            exit 0
+          fi
+          exec /data/adb/ksu/bin/ksu_susfs.bin "$@"
+          SUSFS_WRAP_EOF
+              chmod 755 /data/adb/ksu/bin/ksu_susfs
+            fi
+          fi
 
           # 1. Adreno 618 KGSL responsiveness
           [ -f /sys/class/kgsl/kgsl-3d0/bus_split ] && echo 0 > /sys/class/kgsl/kgsl-3d0/bus_split
