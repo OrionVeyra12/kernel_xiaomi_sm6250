@@ -1097,7 +1097,7 @@ jobs:
                   sel_hooks.write_text(sh_txt)
           EOF
 
-      - name: Patch Adreno 618 KGSL & Lock All I/O Schedulers to Kyber
+      - name: Patch Adreno 618 KGSL & Lock All UFS I/O Schedulers to Kyber
         run: |
           mkdir -p logs
           python3 - << 'EOF' 2>&1 | tee -a logs/step.log
@@ -1144,18 +1144,25 @@ jobs:
               etxt = elv_c.read_text()
               if "HORIZONV1_BOOT_KYBER" not in etxt:
                   etxt_new = re.sub(
-                      r'(\be\s*=\s*elevator_get\s*\(\s*"mq-deadline"\s*,\s*false\s*\)\s*;)',
+                      r'(if\s*\(\s*q->nr_hw_queues\s*==\s*1\s*\)\s*)?(\be\s*=\s*elevator_get\s*\(\s*"mq-deadline"\s*,\s*false\s*\)\s*;)',
                       r'#ifdef CONFIG_MQ_IOSCHED_KYBER /* HORIZONV1_BOOT_KYBER */\n'
                       r'\t\t\te = elevator_get("kyber", false);\n'
                       r'\t\t\tif (!e)\n'
                       r'#endif\n'
-                      r'\t\t\t\t\1',
+                      r'\t\t\t\t\2',
                       etxt,
                       count=1
                   )
                   if etxt_new != etxt:
                       etxt = etxt_new
-                      print("[PATCHED] block/elevator.c: default boot blk-mq diatur ke kyber")
+                      print("[PATCHED] block/elevator.c: semua blk-mq (SDA-SDF) langsung boot ke kyber")
+
+              etxt = re.sub(
+                  r'if\s*\(\s*q->mq_ops\s*\)\s*len\s*\+=\s*sprintf\s*\(\s*page\s*\+\s*len\s*,\s*"none "\s*\)\s*;',
+                  '#ifndef CONFIG_MQ_IOSCHED_KYBER\n\tif (q->mq_ops)\n\t\tlen += sprintf(page + len, "none ");\n#endif',
+                  etxt,
+                  count=1
+              )
 
               if "HORIZONV1_LOCK_KYBER" not in etxt:
                   m_store = re.search(
@@ -1174,7 +1181,7 @@ jobs:
                           "#endif"
                       )
                       etxt = etxt[:m_store.end()] + lock_patch + etxt[m_store.end():]
-                      print("[PATCHED] block/elevator.c: blk-mq elv_iosched_store dikunci ke kyber")
+                      print("[PATCHED] block/elevator.c: elv_iosched_store dikunci permanen ke kyber")
 
               elv_c.write_text(etxt)
           EOF
@@ -1462,6 +1469,10 @@ jobs:
 
             cat << 'TWEAK_EOF' > /data/adb/service.d/horizonv1_tweak.sh
           #!/system/bin/sh
+          for q in /sys/block/sd*/queue/scheduler; do
+            [ -f "$q" ] && echo kyber > "$q" 2>/dev/null
+          done
+
           sleep 35
 
           if [ -e "/data/adb/ksu/bin/ksu_susfs" ]; then
@@ -1490,10 +1501,6 @@ jobs:
               [ -f "$pol/up_rate_limit_us" ] && echo 500 > "$pol/up_rate_limit_us"
               [ -f "$pol/down_rate_limit_us" ] && echo 4000 > "$pol/down_rate_limit_us"
             fi
-          done
-
-          for q in /sys/block/sd*/queue/scheduler; do
-            [ -f "$q" ] && echo kyber > "$q" 2>/dev/null
           done
 
           for pid in $(pgrep -f "nt36|fts|touch"); do
