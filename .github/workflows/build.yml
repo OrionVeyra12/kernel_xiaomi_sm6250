@@ -84,7 +84,6 @@ jobs:
           "$CLANG_BIN/clang" --version 2>&1 | tee -a logs/step.log
           "$CLANG_BIN/ld.lld" --version 2>&1 | tee -a logs/step.log
 
-          # Probe dukungan MLGO (custom model dari mlgo-linux-kernel atau built-in release model)
           MLGO_FLAGS=""
           if [ -d "$GITHUB_WORKSPACE/mlgo-models/inliner" ]; then
             if "$CLANG_BIN/clang" --target=aarch64-linux-gnu -O2 -mllvm -enable-ml-inliner=development -mllvm -ml-inliner-model-selector="$GITHUB_WORKSPACE/mlgo-models/inliner" -c -x c /dev/null -o /dev/null 2>/dev/null; then
@@ -1105,7 +1104,6 @@ jobs:
           import re
           from pathlib import Path
 
-          # 1. Patch Adreno 618 KGSL post-DT defaults
           for cfile in Path("drivers/gpu/msm").glob("*.c"):
               txt = cfile.read_text()
               if '"qcom,bus-control"' not in txt and '"qcom,idle-timeout"' not in txt:
@@ -1141,7 +1139,6 @@ jobs:
                   cfile.write_text(txt)
                   print(f"[PATCHED] KGSL post-DT ({pwr_prefix}) di {cfile}")
 
-          # 2. Lock seluruh block device elevator (sda..sdf, mmcblk*) ke Kyber
           elv_c = Path("block/elevator.c")
           if elv_c.exists():
               etxt = elv_c.read_text()
@@ -1176,7 +1173,6 @@ jobs:
           import re
           from pathlib import Path
 
-          # Ubah tampilan compiler di /proc/version menjadi "Neutron Clang"
           mk = Path("scripts/mkcompile_h")
           if mk.exists():
               txt = mk.read_text()
@@ -1284,7 +1280,6 @@ jobs:
             -d CONFIG_IOSCHED_BFQ \
             -d CONFIG_IOSCHED_DEADLINE \
             -d CONFIG_BFQ_GROUP_IOSCHED \
-            --set-str CONFIG_DEFAULT_IOSCHED "kyber" \
             -e CONFIG_TCP_CONG_ADVANCED \
             -e CONFIG_TCP_CONG_BBR \
             -e CONFIG_DEFAULT_BBR \
@@ -1326,9 +1321,9 @@ jobs:
           fi
 
           cat out/include/generated/compile.h || true
-          grep -q "#define CONFIG_HZ 300" out/include/generated/autoconf.h
-          grep -q "CONFIG_OVERLAY_FS=y" /tmp/config_data.txt
-          grep -q 'CONFIG_DEFAULT_IOSCHED="kyber"' /tmp/config_data.txt
+          grep -q "#define CONFIG_HZ 300" out/include/generated/autoconf.h || { echo "ERROR: CONFIG_HZ bukan 300" | tee -a build.log; exit 1; }
+          grep -q "CONFIG_OVERLAY_FS=y" /tmp/config_data.txt || { echo "ERROR: CONFIG_OVERLAY_FS tidak aktif" | tee -a build.log; exit 1; }
+          grep -q "CONFIG_MQ_IOSCHED_KYBER=y" /tmp/config_data.txt || { echo "ERROR: CONFIG_MQ_IOSCHED_KYBER tidak aktif" | tee -a build.log; exit 1; }
           rm -f /tmp/config_data.txt
 
       - name: Separate Error, Error1, Error2 & Warning Logs (Outer Summary)
@@ -1475,7 +1470,6 @@ jobs:
             fi
           done
 
-          # Lock seluruh block device UFS (sd*) & SD card (mmcblk*) ke kyber
           for q in /sys/block/sd*/queue/scheduler /sys/block/mmcblk*/queue/scheduler; do
             [ -f "$q" ] && echo kyber > "$q" 2>/dev/null
           done
