@@ -1142,23 +1142,41 @@ jobs:
           elv_c = Path("block/elevator.c")
           if elv_c.exists():
               etxt = elv_c.read_text()
+              if "HORIZONV1_BOOT_KYBER" not in etxt:
+                  etxt_new = re.sub(
+                      r'(\be\s*=\s*elevator_get\s*\(\s*"mq-deadline"\s*,\s*false\s*\)\s*;)',
+                      r'#ifdef CONFIG_MQ_IOSCHED_KYBER /* HORIZONV1_BOOT_KYBER */\n'
+                      r'\t\t\te = elevator_get("kyber", false);\n'
+                      r'\t\t\tif (!e)\n'
+                      r'#endif\n'
+                      r'\t\t\t\t\1',
+                      etxt,
+                      count=1
+                  )
+                  if etxt_new != etxt:
+                      etxt = etxt_new
+                      print("[PATCHED] block/elevator.c: default boot blk-mq diatur ke kyber")
+
               if "HORIZONV1_LOCK_KYBER" not in etxt:
                   m_store = re.search(
-                      r'(ssize_t\s+elv_iosched_store\s*\(\s*struct\s+request_queue\s*\*\s*q\s*,\s*const\s+char\s*\*\s*name\s*,\s*size_t\s+count\s*\)\s*\{.*?if\s*\(\s*!q->elevator\s*\)\s*return\s+count\s*;)',
+                      r'(ssize_t\s+elv_iosched_store\s*\(\s*struct\s+request_queue\s*\*\s*q\s*,\s*const\s+char\s*\*\s*name\s*,\s*size_t\s+count\s*\)\s*\{\s*char\s+elevator_name\s*\[\s*ELV_NAME_MAX\s*\]\s*;)',
                       etxt,
                       flags=re.S
                   )
                   if m_store:
                       lock_patch = (
                           "\n#ifdef CONFIG_MQ_IOSCHED_KYBER /* HORIZONV1_LOCK_KYBER */\n"
-                          "\tstrlcpy(elevator_name, \"kyber\", sizeof(elevator_name));\n"
-                          "\t__elevator_change(q, elevator_name);\n"
-                          "\treturn count;\n"
+                          "\tif (q->mq_ops) {\n"
+                          "\t\tstrlcpy(elevator_name, \"kyber\", sizeof(elevator_name));\n"
+                          "\t\t__elevator_change(q, elevator_name);\n"
+                          "\t\treturn count;\n"
+                          "\t}\n"
                           "#endif"
                       )
                       etxt = etxt[:m_store.end()] + lock_patch + etxt[m_store.end():]
-                      elv_c.write_text(etxt)
-                      print("[PATCHED] block/elevator.c: elv_iosched_store dikunci ke kyber")
+                      print("[PATCHED] block/elevator.c: blk-mq elv_iosched_store dikunci ke kyber")
+
+              elv_c.write_text(etxt)
           EOF
 
       - name: Configure & Compile Kernel (HorizonV1 + Neutron Clang + ThinLTO + MLGO)
@@ -1474,7 +1492,7 @@ jobs:
             fi
           done
 
-          for q in /sys/block/sd*/queue/scheduler /sys/block/mmcblk*/queue/scheduler; do
+          for q in /sys/block/sd*/queue/scheduler; do
             [ -f "$q" ] && echo kyber > "$q" 2>/dev/null
           done
 
