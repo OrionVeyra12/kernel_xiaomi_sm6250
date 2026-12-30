@@ -1,4 +1,4 @@
-name: Build HorizonV1 Kernel (miatoll - Neutron Clang + MLGO)
+name: Build HorizonV1 Kernel (miatoll - Neutron Clang + ThinLTO + MLGO)
 
 on:
   workflow_dispatch:
@@ -50,9 +50,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ env.DEVICE }}-horizonv1-neutron24-mlgo-susfsv155-${{ github.sha }}
+          key: ccache-${{ env.DEVICE }}-horizonv1-thinlto-neutron24-mlgo-susfsv155-${{ github.sha }}
           restore-keys: |
-            ccache-${{ env.DEVICE }}-horizonv1-neutron24-mlgo-susfsv155-
+            ccache-${{ env.DEVICE }}-horizonv1-thinlto-neutron24-mlgo-susfsv155-
 
       - name: Setup Neutron Clang 24 (06092026) & Probe MLGO
         run: |
@@ -1161,7 +1161,7 @@ jobs:
                       print("[PATCHED] block/elevator.c: elv_iosched_store dikunci ke kyber")
           EOF
 
-      - name: Configure & Compile Kernel (HorizonV1 + Neutron Clang + MLGO + Kyber Lock)
+      - name: Configure & Compile Kernel (HorizonV1 + Neutron Clang + ThinLTO + MLGO)
         run: |
           mkdir -p logs
           set -eo pipefail
@@ -1259,14 +1259,16 @@ jobs:
             -e CONFIG_HZ_300 \
             -d CONFIG_HZ_100 \
             -d CONFIG_HZ_250 \
-            -e CONFIG_LTO_NONE \
-            -d CONFIG_LTO \
-            -d CONFIG_LTO_CLANG \
-            -d CONFIG_THINLTO \
-            -d CONFIG_LTO_CLANG_THIN \
+            -d CONFIG_LTO_NONE \
+            -e CONFIG_LTO \
+            -e CONFIG_LTO_CLANG \
+            -e CONFIG_THINLTO \
+            -e CONFIG_LTO_CLANG_THIN \
             -d CONFIG_LTO_CLANG_FULL \
             -d CONFIG_LTO_GCC \
             -d CONFIG_CFI_CLANG \
+            -d CONFIG_CFI_PERMISSIVE \
+            -d CONFIG_SHADOW_CALL_STACK \
             -e CONFIG_IKCONFIG \
             -e CONFIG_IKCONFIG_PROC \
             -e CONFIG_QCOM_KGSL \
@@ -1321,9 +1323,11 @@ jobs:
           fi
 
           cat out/include/generated/compile.h || true
+          grep -E "^CONFIG_(LTO|THINLTO)" /tmp/config_data.txt || true
           grep -q "#define CONFIG_HZ 300" out/include/generated/autoconf.h || { echo "ERROR: CONFIG_HZ bukan 300" | tee -a build.log; exit 1; }
           grep -q "CONFIG_OVERLAY_FS=y" /tmp/config_data.txt || { echo "ERROR: CONFIG_OVERLAY_FS tidak aktif" | tee -a build.log; exit 1; }
           grep -q "CONFIG_MQ_IOSCHED_KYBER=y" /tmp/config_data.txt || { echo "ERROR: CONFIG_MQ_IOSCHED_KYBER tidak aktif" | tee -a build.log; exit 1; }
+          grep -qE "^CONFIG_(THINLTO|LTO_CLANG_THIN)=y" /tmp/config_data.txt || { echo "ERROR: ThinLTO tidak aktif di .config" | tee -a build.log; exit 1; }
           rm -f /tmp/config_data.txt
 
       - name: Separate Error, Error1, Error2 & Warning Logs (Outer Summary)
@@ -1350,7 +1354,7 @@ jobs:
           fi
 
           {
-            echo "## Ringkasan Log Compile (${KERNEL_NAME} - Neutron Clang + MLGO)"
+            echo "## Ringkasan Log Compile (${KERNEL_NAME} - Neutron Clang + ThinLTO + MLGO)"
             echo "| File Log | Jumlah Baris |"
             echo "| :--- | :---: |"
             echo "| \`error.txt\` | $(wc -l < logs/error.txt) |"
@@ -1406,7 +1410,7 @@ jobs:
           fi
 
           if [ -f "AnyKernel3/anykernel.sh" ]; then
-            sed -i "s|kernel.string=.*|kernel.string=${KERNEL_NAME} (Neutron Clang + MLGO) by ${KBUILD_BUILD_USER}|g" AnyKernel3/anykernel.sh
+            sed -i "s|kernel.string=.*|kernel.string=${KERNEL_NAME} (Neutron Clang + ThinLTO + MLGO) by ${KBUILD_BUILD_USER}|g" AnyKernel3/anykernel.sh
             sed -i "s|device.name1=.*|device.name1=miatoll|g" AnyKernel3/anykernel.sh
             sed -i "s|device.name2=.*|device.name2=joyeuse|g" AnyKernel3/anykernel.sh
             sed -i "s|device.name3=.*|device.name3=curtana|g" AnyKernel3/anykernel.sh
@@ -1416,7 +1420,7 @@ jobs:
             cat << 'AK3_EOF' >> AnyKernel3/anykernel.sh
 
           if [ -d "/data/adb" ]; then
-            ui_print "Installing HorizonV1 KGSL, Kyber Lock & SUSFS auto-sync...";
+            ui_print "Installing HorizonV1 (ThinLTO) KGSL, Kyber Lock & SUSFS auto-sync...";
             mkdir -p /data/adb/service.d
             rm -f /data/adb/service.d/nezhav1_tweak.sh
 
@@ -1486,7 +1490,7 @@ jobs:
           fi
 
           TIMESTAMP=$(TZ=Asia/Jakarta date +"%Y%m%d-%H%M")
-          ZIP_NAME="${KERNEL_NAME}-${DEVICE}-WALT-SUSFSv1.5.5-NeutronClang-MLGO-${TIMESTAMP}.zip"
+          ZIP_NAME="${KERNEL_NAME}-${DEVICE}-WALT-ThinLTO-SUSFSv1.5.5-NeutronClang-MLGO-${TIMESTAMP}.zip"
           cd AnyKernel3
           zip -r9 "../${ZIP_NAME}" . -x ".git*" "README.md" "*placeholder"
           cd ..
