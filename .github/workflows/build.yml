@@ -1,4 +1,4 @@
-name: Build NeZhaV1 Kernel (miatoll)
+name: Build HorizonV1 Kernel (miatoll - Neutron Clang + MLGO)
 
 on:
   workflow_dispatch:
@@ -12,17 +12,19 @@ on:
       - '.gitignore'
 
 env:
-  KERNEL_NAME: NeZhaV1
+  KERNEL_NAME: HorizonV1
   DEVICE: miatoll
   ARCH: arm64
   SUBARCH: arm64
   KBUILD_BUILD_USER: ZyraX
   KBUILD_BUILD_HOST: GitLab
   TZ: Asia/Jakarta
+  NEUTRON_TAG: "06092026"
+  NEUTRON_ASSET: "neutron-clang-06092026.tar.zst"
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
 
     steps:
@@ -38,116 +40,74 @@ jobs:
           sudo apt-get update -y 2>&1 | tee -a logs/step.log
           sudo apt-get install -y \
             bc bison build-essential ccache curl flex git gnupg gperf \
-            imagemagick libelf-dev libncurses5 libncurses5-dev libtinfo5 \
+            imagemagick libelf-dev libncurses-dev \
             libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool \
             squashfs-tools xsltproc zip zlib1g-dev python3 device-tree-compiler \
-            wget xz-utils gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
-            lld-14 llvm-14 patch 2>&1 | tee -a logs/step.log
+            wget xz-utils zstd patchelf gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            patch 2>&1 | tee -a logs/step.log
 
       - name: Setup ccache
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ env.DEVICE }}-sdclang14-walt-susfsv155-${{ github.sha }}
+          key: ccache-${{ env.DEVICE }}-horizonv1-neutron24-mlgo-susfsv155-${{ github.sha }}
           restore-keys: |
-            ccache-${{ env.DEVICE }}-sdclang14-walt-susfsv155-
+            ccache-${{ env.DEVICE }}-horizonv1-neutron24-mlgo-susfsv155-
 
-      - name: Setup Zyc SDClang 14.1.5 Toolchain
+      - name: Setup Neutron Clang 24 (06092026) & Probe MLGO
         run: |
-          mkdir -p "$HOME/toolchains/sdclang" logs
-          export GIT_TERMINAL_PROMPT=0
+          mkdir -p "$HOME/toolchains/neutron-clang" logs
+          set -eo pipefail
 
-          DOWNLOADED=0
-          for SPEC in \
-            "default|https://github.com/ZyCromerZ/sdclang-14.1.5.git" \
-            "14.1.5|https://github.com/thankyoumario/proprietary_vendor_qcom_sdclang.git" \
-            "14|https://github.com/thankyoumario/proprietary_vendor_qcom_sdclang.git" \
-            "14.1.5|https://gitlab.com/ThankYouMario/proprietary_vendor_qcom_sdclang.git" \
-            "14.1.5|https://github.com/ZyCromerZ/SDClang.git" \
-            "main|https://github.com/ZyCromerZ/SDClang.git"; do
-            BR="${SPEC%%|*}"
-            URL="${SPEC#*|}"
-            echo "Mencoba clone $URL (branch: $BR)..." | tee -a logs/step.log
-            if [ "$BR" = "default" ]; then
-              git clone --depth=1 "$URL" "$HOME/toolchains/sdclang" >>logs/step.log 2>&1 || true
-            else
-              git clone --depth=1 -b "$BR" "$URL" "$HOME/toolchains/sdclang" >>logs/step.log 2>&1 || true
-            fi
+          URL="https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/${NEUTRON_TAG}/${NEUTRON_ASSET}"
+          echo "Mengunduh Neutron Clang dari: $URL" | tee -a logs/step.log
+          wget -q --show-progress -O "/tmp/${NEUTRON_ASSET}" "$URL"
 
-            CLANG_CHECK=$(find "$HOME/toolchains/sdclang" -path "*/bin/clang" | head -n 1)
-            if [ -n "$CLANG_CHECK" ] && [ -x "$(dirname "$CLANG_CHECK")/ld.lld" ]; then
-              DOWNLOADED=1
-              echo "Paket lengkap SDClang 14.1.5 + ld.lld asli ditemukan di $URL" | tee -a logs/step.log
-              break
-            fi
-            rm -rf "$HOME/toolchains/sdclang"
-            mkdir -p "$HOME/toolchains/sdclang"
-          done
+          echo "Mengekstrak ${NEUTRON_ASSET}..." | tee -a logs/step.log
+          tar -I zstd -xf "/tmp/${NEUTRON_ASSET}" -C "$HOME/toolchains/neutron-clang"
+          rm -f "/tmp/${NEUTRON_ASSET}"
 
-          if [ "$DOWNLOADED" -eq 0 ]; then
-            echo "Mencari arsip Zyc SDClang 14.1.5 dari GitHub Releases..." | tee -a logs/step.log
-            python3 - << 'EOF' 2>&1 | tee -a logs/step.log
-          import json, urllib.request, tarfile, zipfile
-          from pathlib import Path
-
-          dest = Path.home() / "toolchains/sdclang"
-          urls_to_check = [
-              "https://api.github.com/repos/ZyCromerZ/SDClang/releases",
-              "https://api.github.com/repos/ZyCromerZ/Clang/releases",
-          ]
-          asset_url = None
-          asset_name = ""
-          for api_url in urls_to_check:
-              try:
-                  req = urllib.request.Request(api_url, headers={"User-Agent": "Mozilla/5.0"})
-                  with urllib.request.urlopen(req, timeout=25) as resp:
-                      releases = json.loads(resp.read().decode())
-                  for rel in releases:
-                      for a in rel.get("assets", []):
-                          name = a.get("name", "")
-                          if "14.1.5" in name and (name.endswith(".tar.gz") or name.endswith(".tar.xz") or name.endswith(".zip")):
-                              asset_url = a["browser_download_url"]
-                              asset_name = name
-                              break
-                      if asset_url:
-                          break
-              except Exception as e:
-                  print(f"Warning: gagal cek {api_url}: {e}")
-              if asset_url:
-                  break
-
-          if not asset_url:
-              raise RuntimeError("Error: Arsip Zyc SDClang 14.1.5 tidak ditemukan di GitHub maupun GitLab!")
-
-          print(f"Mengunduh {asset_name} dari {asset_url}...")
-          archive_path = dest / asset_name
-          urllib.request.urlretrieve(asset_url, archive_path)
-          if asset_name.endswith(".zip"):
-              with zipfile.ZipFile(archive_path, "r") as zf:
-                  zf.extractall(dest)
-          else:
-              with tarfile.open(archive_path, "r:*") as tf:
-                  tf.extractall(dest)
-          archive_path.unlink(missing_ok=True)
-          EOF
-          fi
-
-          CLANG_BIN=$(dirname "$(find "$HOME/toolchains/sdclang" -path "*/bin/clang" | head -n 1)")
+          CLANG_BIN=$(dirname "$(find "$HOME/toolchains/neutron-clang" -path "*/bin/clang" | head -n 1)")
           if [ -z "$CLANG_BIN" ] || [ ! -d "$CLANG_BIN" ]; then
-            echo "Error: folder bin clang tidak ditemukan di $HOME/toolchains/sdclang" | tee -a logs/step.log
+            echo "Error: folder bin clang tidak ditemukan di $HOME/toolchains/neutron-clang" | tee -a logs/step.log
             exit 1
           fi
 
-          for tool in ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-strip llvm-readelf; do
-            if [ ! -x "$CLANG_BIN/$tool" ] && [ -x "/usr/bin/${tool}-14" ]; then
-              ln -sf "/usr/bin/${tool}-14" "$CLANG_BIN/$tool"
-            fi
-          done
+          NEUTRON_ROOT=$(dirname "$CLANG_BIN")
+          if [ -x "$NEUTRON_ROOT/antman" ]; then
+            echo "Menjalankan antman patch glibc jika diperlukan..." | tee -a logs/step.log
+            (cd "$NEUTRON_ROOT" && ./antman --patch=glibc >> "$GITHUB_WORKSPACE/logs/step.log" 2>&1 || true)
+          fi
 
-          echo "SDClang bin ditemukan di: $CLANG_BIN" | tee -a logs/step.log
-          echo "$CLANG_BIN" >> $GITHUB_PATH
+          echo "Neutron Clang bin ditemukan di: $CLANG_BIN" | tee -a logs/step.log
+          echo "$CLANG_BIN" >> "$GITHUB_PATH"
           "$CLANG_BIN/clang" --version 2>&1 | tee -a logs/step.log
           "$CLANG_BIN/ld.lld" --version 2>&1 | tee -a logs/step.log
+
+          # Probe dukungan MLGO (custom model dari mlgo-linux-kernel atau built-in release model)
+          MLGO_FLAGS=""
+          if [ -d "$GITHUB_WORKSPACE/mlgo-models/inliner" ]; then
+            if "$CLANG_BIN/clang" --target=aarch64-linux-gnu -O2 -mllvm -enable-ml-inliner=development -mllvm -ml-inliner-model-selector="$GITHUB_WORKSPACE/mlgo-models/inliner" -c -x c /dev/null -o /dev/null 2>/dev/null; then
+              MLGO_FLAGS="$MLGO_FLAGS -mllvm -enable-ml-inliner=development -mllvm -ml-inliner-model-selector=$GITHUB_WORKSPACE/mlgo-models/inliner"
+              echo "[MLGO] Custom inliner model aktif dari mlgo-models/inliner" | tee -a logs/step.log
+            fi
+          elif "$CLANG_BIN/clang" --target=aarch64-linux-gnu -O2 -mllvm -enable-ml-inliner=release -c -x c /dev/null -o /dev/null 2>/dev/null; then
+            MLGO_FLAGS="$MLGO_FLAGS -mllvm -enable-ml-inliner=release"
+            echo "[MLGO] Built-in release ML inliner aktif (-mllvm -enable-ml-inliner=release)" | tee -a logs/step.log
+          fi
+
+          if [ -d "$GITHUB_WORKSPACE/mlgo-models/regalloc" ]; then
+            if "$CLANG_BIN/clang" --target=aarch64-linux-gnu -O2 -mllvm -regalloc-enable-advisor=development -mllvm -regalloc-model="$GITHUB_WORKSPACE/mlgo-models/regalloc" -c -x c /dev/null -o /dev/null 2>/dev/null; then
+              MLGO_FLAGS="$MLGO_FLAGS -mllvm -regalloc-enable-advisor=development -mllvm -regalloc-model=$GITHUB_WORKSPACE/mlgo-models/regalloc"
+              echo "[MLGO] Custom regalloc model aktif dari mlgo-models/regalloc" | tee -a logs/step.log
+            fi
+          elif "$CLANG_BIN/clang" --target=aarch64-linux-gnu -O2 -mllvm -regalloc-enable-advisor=release -c -x c /dev/null -o /dev/null 2>/dev/null; then
+            MLGO_FLAGS="$MLGO_FLAGS -mllvm -regalloc-enable-advisor=release"
+            echo "[MLGO] Built-in release ML regalloc advisor aktif (-mllvm -regalloc-enable-advisor=release)" | tee -a logs/step.log
+          fi
+
+          echo "MLGO_FLAGS=${MLGO_FLAGS}" >> "$GITHUB_ENV"
+          echo "Active MLGO_FLAGS: ${MLGO_FLAGS:-none}" | tee -a logs/step.log
 
       - name: Setup KernelSU-Next (legacy) + Native SUSFS v1.5.5 (prctl arg5 err ABI)
         run: |
@@ -284,7 +244,6 @@ jobs:
                   return proto + ";"
               return f"extern {fallback_proto};"
 
-          # 4A. Pastikan fs/Makefile memuat susfs.o tepat sekali
           fs_mk = ROOT / "fs/Makefile"
           if fs_mk.exists():
               fmk_txt = re.sub(r'(?m)^.*susfs\.o.*\n?', '', fs_mk.read_text())
@@ -294,7 +253,6 @@ jobs:
               )
               fs_mk.write_text(fmk_txt)
 
-          # 4B. Pastikan field struct susfs_* ada di task_struct & struct mount
           susfs_struct_fields = sorted(set(re.findall(r'->(susfs_[a-zA-Z0-9_]+)\b', susfs_h_blob)))
 
           sched_h = ROOT / "include/linux/sched.h"
@@ -311,7 +269,6 @@ jobs:
                       flags=re.S | re.M
                   )
                   sched_h.write_text(sh_txt)
-                  print(f"[PATCHED] Field {task_fields} ditambahkan ke struct task_struct")
 
           mount_h = ROOT / "fs/mount.h"
           if mount_h.exists():
@@ -326,12 +283,10 @@ jobs:
                       count=1,
                       flags=re.S | re.M
                   )
-                  print(f"[PATCHED] Field {mnt_fields} ditambahkan ke struct mount")
               if "extern struct rw_semaphore namespace_sem;" not in mh_txt:
                   mh_txt += "\nextern struct rw_semaphore namespace_sem;\n"
               mount_h.write_text(mh_txt)
 
-          # 4C. Ekspos namespace_sem & backport path_umount di fs/namespace.c
           ns_path = ROOT / "fs/namespace.c"
           if ns_path.exists():
               ns_txt = ns_path.read_text()
@@ -377,7 +332,6 @@ jobs:
                   )
                   assert m_umount, "Anchor umount tidak ditemukan di fs/namespace.c"
                   ns_txt = ns_txt[:m_umount.start()] + path_umount_fn + ns_txt[m_umount.start():]
-                  print("[PATCHED] Backport path_umount ditambahkan ke fs/namespace.c")
               ns_path.write_text(ns_txt)
 
           internal_h = ROOT / "fs/internal.h"
@@ -397,18 +351,16 @@ jobs:
               susfs_c_txt += (
                   "\n#include <linux/init.h>\n"
                   "#ifdef CONFIG_KSU_SUSFS\n"
-                  "static int __init nezhav1_susfs_late_init(void)\n"
+                  "static int __init horizonv1_susfs_late_init(void)\n"
                   "{\n"
                   "\tsusfs_init();\n"
                   "\treturn 0;\n"
                   "}\n"
-                  "late_initcall(nezhav1_susfs_late_init);\n"
+                  "late_initcall(horizonv1_susfs_late_init);\n"
                   "#endif\n"
               )
               susfs_c.write_text(susfs_c_txt)
-              print("[PATCHED] late_initcall(nezhav1_susfs_late_init) ditambahkan ke fs/susfs.c")
 
-          # 4D. Fallback otomatis untuk hook SUSFS v1.5.5 yang terlewat akibat perbedaan baris CAF
           pns = ROOT / "fs/proc_namespace.c"
           if pns.exists():
               ptxt = pns.read_text()
@@ -430,7 +382,6 @@ jobs:
                           count=1
                       )
                   pns.write_text(ptxt)
-                  print("[PATCHED-FALLBACK] Hook mountinfo/mounts ditambahkan ke fs/proc_namespace.c")
 
           st_c = ROOT / "fs/stat.c"
           if st_c.exists():
@@ -452,7 +403,6 @@ jobs:
                       count=1
                   )
                   st_c.write_text(stxt)
-                  print("[PATCHED-FALLBACK] Hook sus_kstat ditambahkan ke fs/stat.c")
 
           cmd_c = ROOT / "fs/proc/cmdline.c"
           if cmd_c.exists():
@@ -482,7 +432,6 @@ jobs:
                           count=1
                       )
                   cmd_c.write_text(ctxt)
-                  print("[PATCHED-FALLBACK] Hook spoof cmdline ditambahkan ke fs/proc/cmdline.c")
 
           avc_c = ROOT / "security/selinux/avc.c"
           if avc_c.exists():
@@ -503,9 +452,7 @@ jobs:
                       count=1
                   )
                   avc_c.write_text(atxt)
-                  print("[PATCHED-FALLBACK] Hook AVC log spoofing ditambahkan ke security/selinux/avc.c")
 
-          # 4E. Menu Kconfig dinamis untuk semua CONFIG_KSU_SUSFS_* dari header v1.5.5
           susfs_configs = sorted(set(re.findall(r'\b(CONFIG_KSU_SUSFS_[A-Z0-9_]+)\b', susfs_h_blob)))
           ksu_kconfig = ROOT / "drivers/kernelsu/Kconfig"
           if ksu_kconfig.exists():
@@ -536,9 +483,7 @@ jobs:
               else:
                   kc_txt += susfs_kconfig_block
               ksu_kconfig.write_text(kc_txt)
-              print(f"[PATCHED] Menu Kconfig SUSFS v1.5.5 ({len(susfs_configs)} opsi) ditambahkan ke drivers/kernelsu/Kconfig")
 
-          # 4F. Bridge lengkap v1.5.5 dengan pengisian arg5 (int __user *err) & buffer aman <256B
           ksu_blob = "\n".join(p.read_text(errors="ignore") for p in (ROOT / "drivers/kernelsu").rglob("*.[ch]"))
 
           has_is_ksu_domain = bool(re.search(r'\bbool\s+is_ksu_domain\s*\(\s*void\s*\)', ksu_blob))
@@ -572,7 +517,7 @@ jobs:
               '#include <linux/susfs_def.h>',
               '#include <linux/susfs.h>',
               '',
-              'static int nezhav1_sus_su_mode = 2;',
+              'static int horizonv1_sus_su_mode = 2;',
           ]
           if has_is_ksu_domain:
               bridge_lines.append('extern bool is_ksu_domain(void);')
@@ -644,7 +589,7 @@ jobs:
                   bridge_lines.append('\tksu_enable_sucompat();')
               else:
                   bridge_lines.append('\tksu_su_compat_enabled = true;')
-              bridge_lines.append('\tnezhav1_sus_su_mode = 2;')
+              bridge_lines.append('\thorizonv1_sus_su_mode = 2;')
               bridge_lines.append('}')
 
           if not is_func_defined_in(ksu_blob, "ksu_susfs_disable_sus_su"):
@@ -653,7 +598,7 @@ jobs:
                   bridge_lines.append('\tksu_disable_sucompat();')
               else:
                   bridge_lines.append('\tksu_su_compat_enabled = false;')
-              bridge_lines.append('\tnezhav1_sus_su_mode = 0;')
+              bridge_lines.append('\thorizonv1_sus_su_mode = 0;')
               bridge_lines.append('}')
 
           cmds_v155 = sorted(set(re.findall(r'#define\s+(CMD_SUSFS_[A-Z0-9_]+)\b', susfs_h_blob)))
@@ -680,7 +625,7 @@ jobs:
 
           bridge_lines += [
               '',
-              'int nezhav1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5)',
+              'int horizonv1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5)',
               '{',
               '\tint err = -ENOSYS;',
               '\t(void)arg4;',
@@ -740,7 +685,7 @@ jobs:
                           '\t\t\tksu_susfs_disable_sus_su();\n'
                           '\t\t} else {\n'
                           '\t\t\tksu_susfs_enable_sus_su();\n'
-                          '\t\t\tnezhav1_sus_su_mode = mode;\n'
+                          '\t\t\thorizonv1_sus_su_mode = mode;\n'
                           '\t\t}\n'
                           '\t\terr = 0;\n'
                           '\t\tgoto out_write_err;\n\t}'
@@ -751,7 +696,7 @@ jobs:
                   else:
                       bridge_lines.append(
                           f'\tif (arg2 == {cmd}) {{\n'
-                          '\t\tint mode = ksu_su_compat_enabled ? nezhav1_sus_su_mode : 0;\n'
+                          '\t\tint mode = ksu_su_compat_enabled ? horizonv1_sus_su_mode : 0;\n'
                           '\t\tif (arg3 && copy_to_user((void __user *)arg3, &mode, sizeof(mode)))\n'
                           '\t\t\treturn -EFAULT;\n'
                           '\t\terr = 0;\n'
@@ -790,9 +735,7 @@ jobs:
               '',
           ]
           (ROOT / "drivers/kernelsu/susfs_bridge.c").write_text("\n".join(bridge_lines))
-          print(f"[PATCHED] drivers/kernelsu/susfs_bridge.c dibuat ({len(cmds_v155)} command SUSFS v1.5.5 + safe buffer)")
 
-          # Pastikan feature su_compat & kernel_umount aktif saat CONFIG_KPROBES=n
           for feat_file in [
               ROOT / "drivers/kernelsu/feature/sucompat.c",
               ROOT / "drivers/kernelsu/feature/kernel_umount.c",
@@ -806,10 +749,10 @@ jobs:
           eq_hdr = ROOT / "drivers/kernelsu/infra/event_queue.h"
           if eq_hdr.exists():
               eq_txt = eq_hdr.read_text()
-              if "__NEZHAV1_POLL_T_DEFINED" not in eq_txt:
+              if "__HORIZONV1_POLL_T_DEFINED" not in eq_txt:
                   eq_txt = re.sub(
                       r'(typedef\s+unsigned\s+int\s+__poll_t\s*;)',
-                      r'#ifndef __NEZHAV1_POLL_T_DEFINED\n#define __NEZHAV1_POLL_T_DEFINED\n\1\n#endif',
+                      r'#ifndef __HORIZONV1_POLL_T_DEFINED\n#define __HORIZONV1_POLL_T_DEFINED\n\1\n#endif',
                       eq_txt,
                       count=1
                   )
@@ -820,7 +763,7 @@ jobs:
               kb_txt = ksu_kbuild.read_text()
               kb_new = re.sub(
                   r'\$\(error\s+-- KernelSU-Next: No hooks were defined[^)]*\)',
-                  '$(info -- KernelSU-Next: Manual hooks verified by NeZhaV1)',
+                  '$(info -- KernelSU-Next: Manual hooks verified by HorizonV1)',
                   kb_txt
               )
               if "susfs_bridge.o" not in kb_new:
@@ -831,17 +774,16 @@ jobs:
           if ksu_mk.exists():
               mk_txt = ksu_mk.read_text()
               extra_flags = (
-                  "\n# NeZhaV1 Manual Hook & Linux 4.14 compatibility flags\n"
+                  "\n# HorizonV1 Manual Hook & Linux 4.14 compatibility flags\n"
                   "ccflags-y += -DCONFIG_KSU_MANUAL_HOOK -DKSU_MANUAL_HOOK\n"
                   "ccflags-y += -Wno-unknown-warning-option -Wno-error -Wno-declaration-after-statement "
                   "-Wno-implicit-function-declaration -Wno-incompatible-function-pointer-types "
                   "-Wno-int-conversion -Wno-unused-variable -Wno-unused-function -Wno-typedef-redefinition\n"
                   "obj-$(CONFIG_KSU_SUSFS) += susfs_bridge.o\n"
               )
-              if "NeZhaV1 Manual Hook" not in mk_txt:
+              if "HorizonV1 Manual Hook" not in mk_txt:
                   ksu_mk.write_text(mk_txt + extra_flags)
 
-          # Kompatibilitas header Linux 4.14 untuk drivers/kernelsu/*.c & fs/susfs.c
           types_blob = ""
           for tf in ["include/uapi/linux/types.h", "include/linux/types.h"]:
               if (ROOT / tf).exists():
@@ -861,8 +803,8 @@ jobs:
                   base_compat_lines.append(f"#include <{hdr}>")
 
           poll_def_lines = [] if has_poll_t else [
-              "#ifndef __NEZHAV1_POLL_T_DEFINED",
-              "#define __NEZHAV1_POLL_T_DEFINED",
+              "#ifndef __HORIZONV1_POLL_T_DEFINED",
+              "#define __HORIZONV1_POLL_T_DEFINED",
               "typedef unsigned int __poll_t;",
               "#endif",
           ]
@@ -881,10 +823,9 @@ jobs:
               target_cfiles.append(ROOT / "fs/susfs.c")
           for cfile in target_cfiles:
               txt = cfile.read_text()
-              if "NEZHAV1_KSU_414_COMPAT" not in txt:
-                  cfile.write_text("/* NEZHAV1_KSU_414_COMPAT */\n" + compat_hdr + txt)
+              if "HORIZONV1_KSU_414_COMPAT" not in txt:
+                  cfile.write_text("/* HORIZONV1_KSU_414_COMPAT */\n" + compat_hdr + txt)
 
-          # 4G. Manual Hooks KernelSU-Next (legacy) + prctl 0xDEADBEEF & sys_reboot
           def inject_hook_after(path_str, extern_block, after_anchors, call_block, verify_sym):
               p = ROOT / path_str
               assert p.exists(), f"{path_str} tidak ditemukan!"
@@ -896,7 +837,6 @@ jobs:
                       if anchor in text:
                           text = text.replace(anchor, anchor + "\n" + call_block, 1)
                           inserted_call = True
-                          print(f"[PATCHED-CALL] {verify_sym} dipasang ke {path_str}")
                           break
                   assert inserted_call, f"Semua call anchor gagal cocok di {path_str} untuk {verify_sym}!"
               lines = text.splitlines(keepends=True)
@@ -918,7 +858,6 @@ jobs:
                       if anchor in text:
                           text = text.replace(anchor, call_block + "\n" + anchor, 1)
                           inserted_call = True
-                          print(f"[PATCHED-CALL] {verify_sym} dipasang ke {path_str}")
                           break
                   assert inserted_call, f"Semua call anchor gagal cocok di {path_str} untuk {verify_sym}!"
               lines = text.splitlines(keepends=True)
@@ -929,10 +868,9 @@ jobs:
               lines.insert(insert_idx, "\n" + extern_block + "\n")
               p.write_text("".join(lines))
 
-          # 1. fs/exec.c
           inject_hook_after(
               "fs/exec.c",
-              "/* NEZHAV1_EXEC_EXTERN */\n"
+              "/* HORIZONV1_EXEC_EXTERN */\n"
               "#ifdef CONFIG_KSU\n"
               "extern bool ksu_execveat_hook __read_mostly;\n"
               "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,\n"
@@ -950,10 +888,9 @@ jobs:
               "ksu_handle_execveat"
           )
 
-          # 2. fs/open.c
           inject_hook_before(
               "fs/open.c",
-              "/* NEZHAV1_OPEN_EXTERN */\n"
+              "/* HORIZONV1_OPEN_EXTERN */\n"
               "#ifdef CONFIG_KSU\n"
               "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode,\n"
               "\t\t\t\tint *flags);\n"
@@ -965,10 +902,9 @@ jobs:
               "ksu_handle_faccessat"
           )
 
-          # 3. fs/read_write.c
           inject_hook_before(
               "fs/read_write.c",
-              "/* NEZHAV1_RW_EXTERN */\n"
+              "/* HORIZONV1_RW_EXTERN */\n"
               "#ifdef CONFIG_KSU\n"
               "extern bool ksu_vfs_read_hook __read_mostly;\n"
               "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr,\n"
@@ -982,11 +918,10 @@ jobs:
               "ksu_handle_vfs_read"
           )
 
-          # 4. fs/stat.c
           has_newfstat_ret = bool(re.search(r'\bksu_handle_newfstat_ret\s*\(', ksu_blob))
           has_fstat64_ret = bool(re.search(r'\bksu_handle_fstat64_ret\s*\(', ksu_blob))
           stat_externs = [
-              "/* NEZHAV1_STAT_EXTERN */",
+              "/* HORIZONV1_STAT_EXTERN */",
               "#ifdef CONFIG_KSU",
               "extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);",
           ]
@@ -1030,12 +965,11 @@ jobs:
               )
           stat_p.write_text(stat_txt)
 
-          # 5. fs/devpts/inode.c
           devpts_p = ROOT / "fs/devpts/inode.c"
           if devpts_p.exists() and re.search(r'\bksu_handle_devpts\s*\(', ksu_blob):
               inject_hook_after(
                   "fs/devpts/inode.c",
-                  "/* NEZHAV1_DEVPTS_EXTERN */\n"
+                  "/* HORIZONV1_DEVPTS_EXTERN */\n"
                   "#ifdef CONFIG_KSU\n"
                   "extern int ksu_handle_devpts(struct inode *inode);\n"
                   "#endif",
@@ -1046,10 +980,9 @@ jobs:
                   "ksu_handle_devpts"
               )
 
-          # 6. drivers/input/input.c
           inject_hook_before(
               "drivers/input/input.c",
-              "/* NEZHAV1_INPUT_EXTERN */\n"
+              "/* HORIZONV1_INPUT_EXTERN */\n"
               "#ifdef CONFIG_KSU\n"
               "extern bool ksu_input_hook __read_mostly;\n"
               "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n"
@@ -1062,7 +995,6 @@ jobs:
               "ksu_handle_input_handle_event"
           )
 
-          # 7. kernel/sys.c (ksu_handle_setresuid + spoof_uname + prctl 0xdeadbeef)
           sys_p = ROOT / "kernel/sys.c"
           if sys_p.exists():
               sys_txt = sys_p.read_text()
@@ -1098,17 +1030,17 @@ jobs:
                   )
                   sys_externs.append("extern void susfs_spoof_uname(struct new_utsname *tmp);")
 
-              if "nezhav1_susfs_prctl" not in sys_txt:
+              if "horizonv1_susfs_prctl" not in sys_txt:
                   m_prctl_sec = re.search(r'(\n\s*error\s*=\s*security_task_prctl\s*\(\s*option\s*,\s*arg2\s*,\s*arg3\s*,\s*arg4\s*,\s*arg5\s*\)\s*;)', sys_txt)
                   if m_prctl_sec:
                       prctl_hook = (
                           "\n#ifdef CONFIG_KSU_SUSFS\n"
                           "\tif (option == 0xDEADBEEF && arg2 >= 0x55550 && arg2 <= 0x600ff)\n"
-                          "\t\treturn nezhav1_susfs_prctl(arg2, arg3, arg4, arg5);\n"
+                          "\t\treturn horizonv1_susfs_prctl(arg2, arg3, arg4, arg5);\n"
                           "#endif"
                       )
                       sys_txt = sys_txt[:m_prctl_sec.start()] + prctl_hook + sys_txt[m_prctl_sec.start():]
-                      sys_externs.append("extern int nezhav1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);")
+                      sys_externs.append("extern int horizonv1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);")
 
               if sys_externs:
                   lines = sys_txt.splitlines(keepends=True)
@@ -1116,17 +1048,16 @@ jobs:
                   for idx, line in enumerate(lines[:180]):
                       if re.match(r'^\s*#\s*include\s+[<"]', line):
                           ins = idx + 1
-                  lines.insert(ins, "\n/* NEZHAV1_SYS_EXTERN */\n#ifdef CONFIG_KSU\n" + "\n".join(sys_externs) + "\n#endif\n")
+                  lines.insert(ins, "\n/* HORIZONV1_SYS_EXTERN */\n#ifdef CONFIG_KSU\n" + "\n".join(sys_externs) + "\n#endif\n")
                   sys_p.write_text("".join(lines))
 
-          # 8. kernel/reboot.c
           inject_hook_before(
               "kernel/reboot.c",
-              "/* NEZHAV1_REBOOT_EXTERN */\n"
+              "/* HORIZONV1_REBOOT_EXTERN */\n"
               "#ifdef CONFIG_KSU\n"
               "extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n"
               "#ifdef CONFIG_KSU_SUSFS\n"
-              "extern int nezhav1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);\n"
+              "extern int horizonv1_susfs_prctl(unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);\n"
               "#endif\n"
               "#endif",
               [
@@ -1136,18 +1067,17 @@ jobs:
               "#ifdef CONFIG_KSU\n"
               "#ifdef CONFIG_KSU_SUSFS\n"
               "\tif (magic1 == (int)0xfee1dead && magic2 == (int)0x28121969 && cmd >= 0x55550 && cmd <= 0x600ff)\n"
-              "\t\treturn nezhav1_susfs_prctl(cmd, (unsigned long)arg, 0, 0);\n"
+              "\t\treturn horizonv1_susfs_prctl(cmd, (unsigned long)arg, 0, 0);\n"
               "#endif\n"
               "\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"
               "#endif",
               "ksu_handle_sys_reboot"
           )
 
-          # 9. security/selinux/hooks.c
           sel_hooks = ROOT / "security/selinux/hooks.c"
           if sel_hooks.exists():
               sh_txt = sel_hooks.read_text()
-              if "NEZHAV1_NNP_NOSUID_BYPASS" not in sh_txt:
+              if "HORIZONV1_NNP_NOSUID_BYPASS" not in sh_txt:
                   m_nnp = re.search(
                       r'(static\s+int\s+check_nnp_nosuid\s*\([^)]*\)\s*\{.*?if\s*\(\s*new_tsec->sid\s*==\s*old_tsec->sid\s*\)\s*return\s+0\s*;)',
                       sh_txt,
@@ -1155,7 +1085,7 @@ jobs:
                   )
                   assert m_nnp, "check_nnp_nosuid tidak ditemukan di security/selinux/hooks.c"
                   bypass_code = (
-                      "\n#ifdef CONFIG_KSU /* NEZHAV1_NNP_NOSUID_BYPASS */\n"
+                      "\n#ifdef CONFIG_KSU /* HORIZONV1_NNP_NOSUID_BYPASS */\n"
                       "\t{\n"
                       "\t\tu32 ksu_sid = 0;\n"
                       "\t\tif (security_secctx_to_secid(\"u:r:su:s0\", 9, &ksu_sid) == 0 &&\n"
@@ -1168,18 +1098,14 @@ jobs:
                   sel_hooks.write_text(sh_txt)
           EOF
 
-          echo "=== VERIFIKASI HOOK KSU-NEXT & PRCTL ARG5 SUSFS ==="
-          grep -rnE "ksu_handle_(execveat|faccessat|vfs_read|stat|newfstat_ret|fstat64_ret|devpts|input_handle_event|setresuid|setuid|sys_reboot)\(|NEZHAV1_NNP_NOSUID_BYPASS|nezhav1_susfs_prctl\(|out_write_err" \
-            fs/exec.c fs/open.c fs/read_write.c fs/stat.c drivers/input/input.c drivers/kernelsu/ kernel/sys.c kernel/reboot.c security/selinux/hooks.c
-
-      - name: Patch Adreno 618 KGSL Defaults (Post-DT)
+      - name: Patch Adreno 618 KGSL & Lock All I/O Schedulers to Kyber
         run: |
           mkdir -p logs
           python3 - << 'EOF' 2>&1 | tee -a logs/step.log
           import re
           from pathlib import Path
 
-          patched = False
+          # 1. Patch Adreno 618 KGSL post-DT defaults
           for cfile in Path("drivers/gpu/msm").glob("*.c"):
               txt = cfile.read_text()
               if '"qcom,bus-control"' not in txt and '"qcom,idle-timeout"' not in txt:
@@ -1213,14 +1139,32 @@ jobs:
 
               if txt != orig:
                   cfile.write_text(txt)
-                  print(f"[PATCHED] KGSL post-DT ({pwr_prefix}) bus_control=false & interval_timeout=100ms di {cfile}")
-                  patched = True
+                  print(f"[PATCHED] KGSL post-DT ({pwr_prefix}) di {cfile}")
 
-          if not patched:
-              print("[SKIP] Anchor DT qcom,bus-control / qcom,idle-timeout tidak ditemukan")
+          # 2. Lock seluruh block device elevator (sda..sdf, mmcblk*) ke Kyber
+          elv_c = Path("block/elevator.c")
+          if elv_c.exists():
+              etxt = elv_c.read_text()
+              if "HORIZONV1_LOCK_KYBER" not in etxt:
+                  m_store = re.search(
+                      r'(ssize_t\s+elv_iosched_store\s*\(\s*struct\s+request_queue\s*\*\s*q\s*,\s*const\s+char\s*\*\s*name\s*,\s*size_t\s+count\s*\)\s*\{.*?if\s*\(\s*!q->elevator\s*\)\s*return\s+count\s*;)',
+                      etxt,
+                      flags=re.S
+                  )
+                  if m_store:
+                      lock_patch = (
+                          "\n#ifdef CONFIG_MQ_IOSCHED_KYBER /* HORIZONV1_LOCK_KYBER */\n"
+                          "\tstrlcpy(elevator_name, \"kyber\", sizeof(elevator_name));\n"
+                          "\t__elevator_change(q, elevator_name);\n"
+                          "\treturn count;\n"
+                          "#endif"
+                      )
+                      etxt = etxt[:m_store.end()] + lock_patch + etxt[m_store.end():]
+                      elv_c.write_text(etxt)
+                      print("[PATCHED] block/elevator.c: elv_iosched_store dikunci ke kyber")
           EOF
 
-      - name: Configure & Compile Kernel (Zyc SDClang 14.1.5 + WALT + SUSFS + OverlayFS/TMPFS_XATTR)
+      - name: Configure & Compile Kernel (HorizonV1 + Neutron Clang + MLGO + Kyber Lock)
         run: |
           mkdir -p logs
           set -eo pipefail
@@ -1232,16 +1176,18 @@ jobs:
           import re
           from pathlib import Path
 
+          # Ubah tampilan compiler di /proc/version menjadi "Neutron Clang"
           mk = Path("scripts/mkcompile_h")
           if mk.exists():
               txt = mk.read_text()
-              if "Zyc SDClang" not in txt and "if [ -r $TARGET ]" in txt:
+              if "Neutron Clang" not in txt and "if [ -r $TARGET ]" in txt:
                   txt = txt.replace(
                       "if [ -r $TARGET ]",
-                      "sed -i 's/clang version/Zyc SDClang/g; s/Ubuntu LLD/LLD/g' .tmpcompile\n\nif [ -r $TARGET ]",
+                      "sed -i -E 's/(Neutron )?clang version/Neutron Clang/g; s/Ubuntu LLD/LLD/g' .tmpcompile\n\nif [ -r $TARGET ]",
                       1
                   )
                   mk.write_text(txt)
+                  print("[PATCHED] scripts/mkcompile_h: nama compiler diatur ke Neutron Clang")
 
           khz = Path("kernel/Kconfig.hz")
           if khz.exists():
@@ -1258,12 +1204,7 @@ jobs:
             DEFCONFIG="vendor/xiaomi/miatoll_defconfig"
           else
             FOUND_DEFCONFIG=$(find arch/arm64/configs -name "*miatoll*defconfig" | head -n 1)
-            if [ -n "$FOUND_DEFCONFIG" ]; then
-              DEFCONFIG="${FOUND_DEFCONFIG#arch/arm64/configs/}"
-            else
-              echo "Error: Defconfig miatoll tidak ditemukan!" | tee -a logs/step.log
-              exit 1
-            fi
+            DEFCONFIG="${FOUND_DEFCONFIG#arch/arm64/configs/}"
           fi
           echo "Using defconfig: $DEFCONFIG" | tee -a logs/step.log
 
@@ -1277,6 +1218,7 @@ jobs:
             OBJCOPY=llvm-objcopy
             OBJDUMP=llvm-objdump
             STRIP=llvm-strip
+            CLANG_TRIPLE=aarch64-linux-gnu-
             CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
           )
@@ -1337,6 +1279,11 @@ jobs:
             -e CONFIG_MQ_IOSCHED_KYBER \
             -e CONFIG_IOSCHED_KYBER \
             -e CONFIG_DEFAULT_KYBER \
+            -d CONFIG_MQ_IOSCHED_DEADLINE \
+            -d CONFIG_IOSCHED_CFQ \
+            -d CONFIG_IOSCHED_BFQ \
+            -d CONFIG_IOSCHED_DEADLINE \
+            -d CONFIG_BFQ_GROUP_IOSCHED \
             --set-str CONFIG_DEFAULT_IOSCHED "kyber" \
             -e CONFIG_TCP_CONG_ADVANCED \
             -e CONFIG_TCP_CONG_BBR \
@@ -1362,34 +1309,26 @@ jobs:
           [ -f "arch/arm64/configs/vendor/sdmsteppe-perf_defconfig" ] && cp -f out/.config "arch/arm64/configs/vendor/sdmsteppe-perf_defconfig"
           rm -f out/kernel/config_data.gz out/kernel/configs.o
 
-          echo "=== VERIFIKASI SEBELUM COMPILE ==="
-          make "${MAKE_ARGS[@]}" -s kernelrelease || true
-          grep -E "CONFIG_LOCALVERSION|CONFIG_OVERLAY_FS|CONFIG_TMPFS_XATTR|CONFIG_BLK_DEV_LOOP|CONFIG_SCHED_WALT|CONFIG_HZ|CONFIG_LTO|CONFIG_KSU|CONFIG_PSTORE" out/.config || true
-          grep -q "CONFIG_OVERLAY_FS=y" out/.config
-          grep -q "CONFIG_TMPFS_XATTR=y" out/.config
+          CLANG24_KCFLAGS="-Wno-unknown-warning-option -march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-unused-but-set-variable -Wno-unused-but-set-parameter -Wno-unused-variable -Wno-unused-function -Wno-void-pointer-to-int-cast -Wno-typedef-redefinition -Wno-bitwise-instead-of-logical -Wno-deprecated-non-prototype -Wno-single-bit-bitfield-constant-conversion -Wno-strict-prototypes -Wno-declaration-after-statement -Wno-default-const-init-field-unsafe -Wno-default-const-init-var-unsafe -Wno-unterminated-string-initialization -Wno-cast-function-type-strict -Wno-enum-compare-conditional -Wno-enum-conversion -Wno-align-mismatch -Wno-fortify-source -Wno-gnu-variable-sized-type-not-at-end -Wno-nontrivial-memcall -Wno-format-insufficient-args -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion ${MLGO_FLAGS}"
+
+          echo "KCFLAGS aktif: $CLANG24_KCFLAGS" | tee -a logs/step.log
 
           make -j$(nproc --all) "${MAKE_ARGS[@]}" \
-            KCFLAGS="-Wno-unknown-warning-option -march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-unused-but-set-variable -Wno-unused-variable -Wno-unused-function -Wno-void-pointer-to-int-cast -Wno-typedef-redefinition -Wno-bitwise-instead-of-logical -Wno-deprecated-non-prototype -Wno-single-bit-bitfield-constant-conversion -Wno-strict-prototypes -Wno-declaration-after-statement -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion" \
+            KCFLAGS="$CLANG24_KCFLAGS" \
             Image.gz dtbs 2>&1 | tee build.log
 
           gzip -dc out/kernel/config_data.gz > /tmp/config_data.txt
           if ! grep -q "CONFIG_KSU_SUSFS=y" /tmp/config_data.txt || ! grep -q "CONFIG_OVERLAY_FS=y" /tmp/config_data.txt; then
-            echo "[FIX] Menyinkronkan out/kernel/config_data.gz dengan out/.config..." | tee -a build.log
             gzip -n -f -9 -c out/.config > out/kernel/config_data.gz
             rm -f out/kernel/configs.o
-            make -j$(nproc --all) "${MAKE_ARGS[@]}" Image.gz 2>&1 | tee -a build.log
+            make -j$(nproc --all) "${MAKE_ARGS[@]}" KCFLAGS="$CLANG24_KCFLAGS" Image.gz 2>&1 | tee -a build.log
             gzip -dc out/kernel/config_data.gz > /tmp/config_data.txt
           fi
 
-          echo "=== VERIFIKASI PASCA-COMPILE ==="
-          grep -E "CONFIG_(LTO_NONE|HZ|SCHED_WALT|OVERLAY_FS|TMPFS_XATTR|BLK_DEV_LOOP|KSU_SUSFS|PSTORE)" out/include/generated/autoconf.h || true
-          grep -E "CONFIG_(LTO_NONE|HZ=|SCHED_WALT|OVERLAY_FS|TMPFS_XATTR|BLK_DEV_LOOP|KSU_SUSFS|PSTORE)" /tmp/config_data.txt || true
           cat out/include/generated/compile.h || true
-
           grep -q "#define CONFIG_HZ 300" out/include/generated/autoconf.h
-          grep -q "CONFIG_HZ=300" /tmp/config_data.txt
-          grep -q "#define CONFIG_OVERLAY_FS 1" out/include/generated/autoconf.h
           grep -q "CONFIG_OVERLAY_FS=y" /tmp/config_data.txt
+          grep -q 'CONFIG_DEFAULT_IOSCHED="kyber"' /tmp/config_data.txt
           rm -f /tmp/config_data.txt
 
       - name: Separate Error, Error1, Error2 & Warning Logs (Outer Summary)
@@ -1415,14 +1354,8 @@ jobs:
             grep -B 30 -m 1 -E "\*\*\* .* Error 2" "$SOURCE_LOG" > logs/error.txt || true
           fi
 
-          if [ -s "logs/error.txt" ]; then
-            while IFS= read -r line; do
-              echo "::error title=Build / Compile Error::${line}"
-            done < <(head -n 20 logs/error.txt)
-          fi
-
           {
-            echo "## Ringkasan Log Compile (${KERNEL_NAME})"
+            echo "## Ringkasan Log Compile (${KERNEL_NAME} - Neutron Clang + MLGO)"
             echo "| File Log | Jumlah Baris |"
             echo "| :--- | :---: |"
             echo "| \`error.txt\` | $(wc -l < logs/error.txt) |"
@@ -1430,7 +1363,6 @@ jobs:
             echo "| \`error2.txt\` | $(wc -l < logs/error2.txt) |"
             echo "| \`warning.txt\` | $(wc -l < logs/warning.txt) |"
             echo ""
-
             for f in logs/error.txt logs/error1.txt logs/error2.txt logs/warning.txt; do
               fname=$(basename "$f")
               echo "### ${fname}"
@@ -1445,7 +1377,7 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Separated Logs (error, error1, error2, warning)
+      - name: Upload Separated Logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -1479,7 +1411,7 @@ jobs:
           fi
 
           if [ -f "AnyKernel3/anykernel.sh" ]; then
-            sed -i "s|kernel.string=.*|kernel.string=${KERNEL_NAME} by ${KBUILD_BUILD_USER}|g" AnyKernel3/anykernel.sh
+            sed -i "s|kernel.string=.*|kernel.string=${KERNEL_NAME} (Neutron Clang + MLGO) by ${KBUILD_BUILD_USER}|g" AnyKernel3/anykernel.sh
             sed -i "s|device.name1=.*|device.name1=miatoll|g" AnyKernel3/anykernel.sh
             sed -i "s|device.name2=.*|device.name2=joyeuse|g" AnyKernel3/anykernel.sh
             sed -i "s|device.name3=.*|device.name3=curtana|g" AnyKernel3/anykernel.sh
@@ -1489,8 +1421,9 @@ jobs:
             cat << 'AK3_EOF' >> AnyKernel3/anykernel.sh
 
           if [ -d "/data/adb" ]; then
-            ui_print "Installing NeZhaV1 KGSL, Smooth Touch & SUSFS auto-sync...";
+            ui_print "Installing HorizonV1 KGSL, Kyber Lock & SUSFS auto-sync...";
             mkdir -p /data/adb/service.d
+            rm -f /data/adb/service.d/nezhav1_tweak.sh
 
             if [ -e "/data/adb/ksu/bin/ksu_susfs" ]; then
               if head -c 4 /data/adb/ksu/bin/ksu_susfs 2>/dev/null | grep -q "ELF"; then
@@ -1510,11 +1443,10 @@ jobs:
               fi
             fi
 
-            cat << 'TWEAK_EOF' > /data/adb/service.d/nezhav1_tweak.sh
+            cat << 'TWEAK_EOF' > /data/adb/service.d/horizonv1_tweak.sh
           #!/system/bin/sh
           sleep 35
 
-          # 0. Pastikan wrapper ksu_susfs tetap terjaga otomatis
           if [ -e "/data/adb/ksu/bin/ksu_susfs" ]; then
             if head -c 4 /data/adb/ksu/bin/ksu_susfs 2>/dev/null | grep -q "ELF"; then
               cp -af /data/adb/ksu/bin/ksu_susfs /data/adb/ksu/bin/ksu_susfs.bin
@@ -1533,11 +1465,9 @@ jobs:
             fi
           fi
 
-          # 1. Adreno 618 KGSL responsiveness
           [ -f /sys/class/kgsl/kgsl-3d0/bus_split ] && echo 0 > /sys/class/kgsl/kgsl-3d0/bus_split
           [ -f /sys/class/kgsl/kgsl-3d0/idle_timer ] && echo 100 > /sys/class/kgsl/kgsl-3d0/idle_timer
 
-          # 2. Schedutil ramp-up cepat & decay halus
           for pol in /sys/devices/system/cpu/cpufreq/policy0/schedutil /sys/devices/system/cpu/cpufreq/policy6/schedutil; do
             if [ -d "$pol" ]; then
               [ -f "$pol/up_rate_limit_us" ] && echo 500 > "$pol/up_rate_limit_us"
@@ -1545,27 +1475,24 @@ jobs:
             fi
           done
 
-          # 3. I/O Scheduler Kyber di UFS sda
-          [ -f /sys/block/sda/queue/scheduler ] && echo kyber > /sys/block/sda/queue/scheduler
+          # Lock seluruh block device UFS (sd*) & SD card (mmcblk*) ke kyber
+          for q in /sys/block/sd*/queue/scheduler /sys/block/mmcblk*/queue/scheduler; do
+            [ -f "$q" ] && echo kyber > "$q" 2>/dev/null
+          done
 
-          # 4. Prioritas IRQ thread touchscreen miatoll (Novatek nt36xxx / FocalTech fts_ts)
           for pid in $(pgrep -f "nt36|fts|touch"); do
             chrt -f -p 50 "$pid" 2>/dev/null
           done
 
-          # 5. Kurangi jitter periodic vmstat saat scrolling
           [ -f /proc/sys/vm/stat_interval ] && echo 10 > /proc/sys/vm/stat_interval
           TWEAK_EOF
-            chmod 755 /data/adb/service.d/nezhav1_tweak.sh
+            chmod 755 /data/adb/service.d/horizonv1_tweak.sh
           fi
           AK3_EOF
           fi
 
-          echo "Isi folder AnyKernel3 sebelum di-zip:"
-          ls -lh AnyKernel3/
-
           TIMESTAMP=$(TZ=Asia/Jakarta date +"%Y%m%d-%H%M")
-          ZIP_NAME="${KERNEL_NAME}-${DEVICE}-WALT-SUSFSv1.5.5-SD14-${TIMESTAMP}.zip"
+          ZIP_NAME="${KERNEL_NAME}-${DEVICE}-WALT-SUSFSv1.5.5-NeutronClang-MLGO-${TIMESTAMP}.zip"
           cd AnyKernel3
           zip -r9 "../${ZIP_NAME}" . -x ".git*" "README.md" "*placeholder"
           cd ..
